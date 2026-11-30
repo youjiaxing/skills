@@ -243,3 +243,26 @@ test("retro-ledger stores baseRoot for global scope and reports legacy cross-rep
   assert.deepEqual(fromOther.readyCandidates[0].staleFiles, []);
   assert.deepEqual(fromOther.readyCandidates[0].unverifiedFiles, []);
 });
+
+test("retro-ledger query returns follow-through entries up to --limit", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "retro-ledger-limit-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const stateDir = path.join(tmp, "state");
+  const root = path.join(tmp, "repo");
+  fs.mkdirSync(root, { recursive: true });
+  for (let i = 1; i <= 5; i += 1) {
+    recordDecision({
+      stateDir,
+      scope: "global",
+      cwd: root,
+      patternKey: `applied-${i}`,
+      decision: "applied",
+      summary: `Applied ${i}`,
+      sessionId: "s-limit",
+      nowIso: `2026-11-30T0${i}:00:00Z`,
+    });
+  }
+  assert.equal(queryLedger({ stateDir, scope: "global", cwd: root }).followThrough.length, 5);
+  const limited = queryLedger({ stateDir, scope: "global", cwd: root, limit: 2 }).followThrough;
+  assert.deepEqual(limited.map((f) => f.patternKey), ["applied-5", "applied-4"]);
+});

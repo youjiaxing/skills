@@ -577,7 +577,7 @@ export function queryLedger({
       rejectedTtlDays: LIMITS.rejectedTtlDays,
       maxCandidatesPerScope: LIMITS.maxCandidatesPerScope,
     },
-    followThrough: followThrough.slice(0, 3),
+    followThrough: followThrough.slice(0, limit),
     readyCandidates: readyCandidates.slice(0, limit),
     activeCandidates: activeCandidates.slice(0, limit),
     deferredItems: deferredItems.slice(0, limit),
@@ -677,7 +677,8 @@ Common options:
   --state-dir <dir>  Override state dir (default: $YJX_RETRO_STATE_DIR or ~/.yjx-retro)
   --scope <scope>    project | global | all (query defaults to all; writes default to project)
   --cwd <dir>        Working directory for project identity
-  --format <md|json> Output format (query defaults to md)`);
+  --format <md|json> Output format (query defaults to md)
+  --limit <n>        query: max follow-through, candidate and deferred entries per list (default 10)`);
 }
 
 function main() {
