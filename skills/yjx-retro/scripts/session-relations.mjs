@@ -125,10 +125,10 @@ export function discoverT3Relations(db, threadId, opts = {}) {
     if (edges.has(key)) return;
     edges.set(key, { ...edge, timeStatus: created === null ? "unknown" : "before-cutoff" });
     if (created === null) gaps.push({ reason: "relation-time-unavailable", source: edge.location });
-    if (opts.untilOrdinal != null && points.some((p) => p.threadId === threadId && p.runOrdinal === null)) {
+    if (!edge.coveredBySubagent && opts.untilOrdinal != null && points.some((p) => p.threadId === threadId && p.runOrdinal === null)) {
       gaps.push({ reason: "root-association-run-unresolved", source: edge.location });
     }
-    if (opts.untilOrdinal != null && points.some((p) => p.threadId === threadId && p.itemOrdinal === null &&
+    if (!edge.coveredBySubagent && opts.untilOrdinal != null && points.some((p) => p.threadId === threadId && p.itemOrdinal === null &&
       (rootRunLimit === null || p.runOrdinal === null || p.runOrdinal === rootRunLimit))) {
       gaps.push({ reason: "root-association-item-unresolved", source: edge.location });
     }
@@ -181,6 +181,7 @@ export function discoverT3Relations(db, threadId, opts = {}) {
   const initial = [...ancestorIds];
   const queue = [...initial];
   const visited = new Set();
+  const confirmedSubagentPairs = new Set();
   for (let i = 0; i < queue.length; i++) {
     const id = queue[i];
     if (visited.has(id)) continue;
@@ -189,9 +190,14 @@ export function discoverT3Relations(db, threadId, opts = {}) {
     for (const row of childQuery?.all(id, id) || []) addParent(row.thread_id);
     for (const row of subagentQuery?.all(id, id) || []) {
       if (!row.child_thread_id) { gaps.push({ reason: "subagent-child-unavailable", source: `subagents:${row.subagent_id}` }); continue; }
-      addEdge(`subagent:${row.subagent_id}`, { from: row.thread_id, to: row.child_thread_id, kind: "subagent",
+      const subPoint = point(row.thread_id, row.run_id, { subagentId: row.subagent_id });
+      const subKey = `subagent:${row.subagent_id}`;
+      addEdge(subKey, { from: row.thread_id, to: row.child_thread_id, kind: "subagent",
         origin: row.origin, createdAt: row.started_at, location: `subagents:${row.subagent_id}`,
-        associationPoints: [point(row.thread_id, row.run_id, { subagentId: row.subagent_id })] });
+        associationPoints: [subPoint] });
+      if (edges.has(subKey) && row.thread_id === threadId && subPoint.runOrdinal !== null && subPoint.itemOrdinal !== null) {
+        confirmedSubagentPairs.add(`${row.thread_id}=>${row.child_thread_id}`);
+      }
     }
     for (const row of transferQuery?.all(id, id) || []) {
       if (row.source_thread_id === row.target_thread_id) continue;
@@ -210,11 +216,16 @@ export function discoverT3Relations(db, threadId, opts = {}) {
           point(row.target_thread_id, row.target_run_id)] });
     }
     for (const row of messageQuery?.all(id, id) || []) {
+      const coveredBySubagent =
+        row.sender_thread_id === threadId &&
+        confirmedSubagentPairs.has(`${row.sender_thread_id}=>${row.thread_id}`) &&
+        (/(?::|%3A)prompt$/i.test(String(row.message_id || "")) || row.creation_source === "subagent");
       addEdge(`message:${row.message_id}`, { from: row.sender_thread_id, to: row.thread_id, kind: "thread-message",
         createdAt: row.created_at, creationSource: row.creation_source || null,
         messageId: row.message_id, runId: row.run_id,
         location: `messages:${row.thread_id}:${row.message_id}`,
         payloadUpdatedAfterCutoff: time(row.updated_at) !== null && time(row.updated_at) >= cutoff,
+        coveredBySubagent,
         // Message projections persist the receiving run, not the sending call.
         // Preserve that missing source position so an explicit wider time window
         // cannot silently certify the root's ordinal boundary on the sender side.
@@ -262,20 +273,22 @@ export function summarizeSessionRelations(graph) {
     if (!kinds.has(id)) kinds.set(id, new Set());
     kinds.get(id).add(e.kind);
   }
-  const candidates = graph.nodes.map((n) => ({ threadId: n.threadId, kinds: [...(kinds.get(n.threadId) || [])] }));
+  const candidates = graph.nodes
+    .filter((n) => n.threadId !== graph.threadId)
+    .map((n) => ({ threadId: n.threadId, kinds: [...(kinds.get(n.threadId) || [])] }));
   // Preview the distinct relation types before filling remaining slots. The
   // complete list is deliberately opt-in, rather than hidden by truncation.
   const preview = new Map();
   for (const kind of ["side-chat", "fork", "thread-message", "context-transfer", "subagent"]) {
-    const n = candidates.find((c) => c.threadId !== graph.threadId && c.kinds.includes(kind));
+    const n = candidates.find((c) => c.kinds.includes(kind));
     if (n) preview.set(n.threadId, n);
   }
   for (const n of candidates) { if (preview.size >= 8) break; preview.set(n.threadId, n); }
   return { source: graph.source, threadId: graph.threadId, scope: graph.scope, snapshotAt: graph.snapshotAt,
     untilTime: graph.untilTime, cutoffOrdinal: graph.cutoffOrdinal, rootRunLimit: graph.rootRunLimit,
     ancestors: graph.ancestors, discoveryStatus: graph.discoveryStatus, reviewStatus: graph.reviewStatus,
-    candidateCount: graph.nodes.length, relationEvidenceCount: graph.edges.length,
-    candidatePreview: [...preview.values()], candidateListTruncated: preview.size < graph.nodes.length,
+    candidateCount: candidates.length, relationEvidenceCount: graph.edges.length,
+    candidatePreview: [...preview.values()], candidateListTruncated: preview.size < candidates.length,
     enumerateWith: `--session-id ${graph.threadId} --relations-only --relation-scope ${graph.scope} --until-time ${graph.untilTime}${graph.cutoffOrdinal == null ? "" : ` --until-ordinal ${graph.cutoffOrdinal}`}`,
     gaps: graph.gaps, rule: graph.rule };
 }

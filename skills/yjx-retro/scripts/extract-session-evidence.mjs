@@ -995,7 +995,9 @@ export function preflightT3Thread(dbPath, rawThreadId, opts = {}) {
 }
 function parseT3ToolOutcome(itemType, itemStatus, payload) {
   const exitCodes = [];
-  if (typeof payload.exitCode === "number" && !Number.isNaN(payload.exitCode)) {
+  const hasStructuredExitCode =
+    typeof payload.exitCode === "number" && !Number.isNaN(payload.exitCode);
+  if (hasStructuredExitCode) {
     exitCodes.push(payload.exitCode);
   }
   const rawOut =
@@ -1005,8 +1007,10 @@ function parseT3ToolOutcome(itemType, itemStatus, payload) {
       ? JSON.stringify(payload.output)
       : "";
   const outSummary = parseToolOutputSummary(rawOut);
-  for (const code of outSummary.exitCodes) {
-    if (!exitCodes.includes(code)) exitCodes.push(code);
+  if (!hasStructuredExitCode || itemType !== "command_execution") {
+    for (const code of outSummary.exitCodes) {
+      if (!exitCodes.includes(code)) exitCodes.push(code);
+    }
   }
   const isErrorObj =
     payload.output && typeof payload.output === "object" && payload.output.isError === true;
@@ -1958,7 +1962,7 @@ function extractSkillFileOps(toolName, cmdText) {
   }
 
   const READ_CMD_RE = /\b(?:Get-Content|Import-|cat|type|head|tail|sed|awk|rg|grep|ReadAllText|ReadAllLines|Get-Item|Get-FileHash)\b/i;
-  const CHECK_ONLY_RE = /\b(?:Test-Path|Exists)\b/i;
+  const CHECK_ONLY_RE = /\b(?:Test-Path|Exists|wc|ls|stat|file|realpath|readlink|Get-ChildItem|Measure-Object)\b/i;
   const testPathOnlyVars = new Set();
   for (const [vName] of varPaths.entries()) {
     const consumers = varConsumers.get(vName) || [];
@@ -2508,7 +2512,11 @@ function summarizeChildEvidence(data, events, gaps, { isRoot = false } = {}) {
     } else if (e.type === "approval_request") {
       failures.push({ location: e.location, reason: `approval_request (${e.status || "unknown"}, ${e.requestKind || "unknown"}): ${oneLine(e.prompt || "", 120)}` });
     } else if (e.type === "tool") {
-      const outcome = parseT3ToolOutcome("dynamic_tool", e.status, { output: e.output, exitCode: e.exitCode });
+      const outcome = parseT3ToolOutcome(
+        e.toolName === "command_execution" ? "command_execution" : "dynamic_tool",
+        e.status,
+        { output: e.output, exitCode: e.exitCode }
+      );
       const group = tools.get(e.toolName) || { name: e.toolName, calls: 0, failed: 0, outputChars: 0 };
       group.calls++;
       group.failed += Number(outcome.failed);

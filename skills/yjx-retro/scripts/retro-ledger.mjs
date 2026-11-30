@@ -663,7 +663,88 @@ function parseCliArgs(argv) {
   return { command, opts };
 }
 
-function printHelp() {
+const COMMAND_HELP = {
+  "project-id": `Usage: retro-ledger.mjs project-id [--cwd <dir>]
+
+Resolve projectKey, root, and remote for a workspace directory.
+
+Options:
+  --cwd <dir>        Working directory for project identity (default: cwd)`,
+  query: `Usage: retro-ledger.mjs query [options]
+
+Query recent applied decisions (follow-through), ready/active candidates, and rejected keys.
+
+Options:
+  --scope <scope>        project | global | all (default: all)
+  --cwd <dir>            Working directory for project identity
+  --state-dir <dir>      Override state dir (default: $YJX_RETRO_STATE_DIR or ~/.yjx-retro)
+  --format <md|json>     Output format (default: md; --json also outputs JSON)
+  --limit <n>            Max items per section (default: 10)
+  --min-sessions <n>     Distinct-session promotion threshold (default: 2)
+
+Example:
+  node retro-ledger.mjs query --cwd /path/to/repo --format json`,
+  "record-candidate": `Usage: retro-ledger.mjs record-candidate --pattern-key <slug> --summary <text> --session-id <id> [options]
+
+Idempotently record or increment a weak-signal candidate.
+
+Required:
+  --pattern-key <slug>   Stable slug identifying the recurring pattern
+  --summary <text>       Concise summary (<= 200 chars recommended)
+  --session-id <id>      Current session/thread ID for distinct-session counting
+
+Options:
+  --scope <scope>        project | global (default: project)
+  --cwd <dir>            Working directory for project identity
+  --file <path>          Related file path (repeatable)
+  --safety               Mark as high-risk safety item (promotes immediately)
+  --state-dir <dir>      Override state dir
+
+Example:
+  node retro-ledger.mjs record-candidate --scope project --cwd /path/to/repo --pattern-key my-slug --session-id <id> --summary "短述"`,
+  "record-decision": `Usage: retro-ledger.mjs record-decision --pattern-key <slug> --decision <applied|deferred|rejected> --summary <text> [options]
+
+Record a user-confirmed decision (applied and rejected remove matching active candidate).
+
+Required:
+  --pattern-key <slug>   Stable slug for the decision
+  --decision <value>     applied | deferred | rejected
+  --summary <text>       Concise summary of the decision
+
+Options:
+  --target <text>        Target file(s) or artifact modified/considered
+  --reason <text>        Rationale (especially for deferred/rejected)
+  --session-id <id>      Session/thread ID
+  --file <path>          Related file path for staleness/follow-through checks (repeatable)
+  --scope <scope>        project | global (default: project)
+  --cwd <dir>            Working directory for project identity
+  --state-dir <dir>      Override state dir
+
+Example:
+  node retro-ledger.mjs record-decision --scope project --cwd /path/to/repo --pattern-key my-slug --decision applied --session-id <id> --summary "短述" --target "a.js" --file a.js`,
+  "mark-followthrough": `Usage: retro-ledger.mjs mark-followthrough --pattern-key <slug> --status <verified|ineffective|missing> [options]
+
+Update verification status on an existing applied decision.
+
+Required:
+  --pattern-key <slug>   Slug of an existing applied decision
+  --status <value>       verified | ineffective | missing
+
+Options:
+  --note <text>          Verification note or evidence summary
+  --scope <scope>        project | global (default: project)
+  --cwd <dir>            Working directory for project identity
+  --state-dir <dir>      Override state dir
+
+Example:
+  node retro-ledger.mjs mark-followthrough --scope project --cwd /path/to/repo --pattern-key my-slug --status verified --note "已生效"`,
+};
+
+function printHelp(command = null) {
+  if (command && COMMAND_HELP[command]) {
+    console.log(COMMAND_HELP[command]);
+    return;
+  }
   console.log(`Usage: retro-ledger.mjs <command> [options]
 
 Commands:
@@ -677,13 +758,25 @@ Common options:
   --state-dir <dir>  Override state dir (default: $YJX_RETRO_STATE_DIR or ~/.yjx-retro)
   --scope <scope>    project | global | all (query defaults to all; writes default to project)
   --cwd <dir>        Working directory for project identity
-  --format <md|json> Output format (query defaults to md)`);
+  --format <md|json> Output format (query defaults to md)
+  --pattern-key <k>  Pattern slug (record-candidate / record-decision / mark-followthrough)
+  --summary <text>   Summary text (record-candidate / record-decision)
+  --session-id <id>  Session/thread ID (record-candidate / record-decision)
+  --decision <val>   applied | deferred | rejected (record-decision)
+  --status <val>     verified | ineffective | missing (mark-followthrough)
+  --target <text>    Target file(s) (record-decision)
+  --file <path>      Related file path, repeatable (record-candidate / record-decision)
+  --note <text>      Verification note (mark-followthrough)
+  --reason <text>    Decision reason (record-decision)
+  --safety           High-risk safety flag (record-candidate)
+
+Run "retro-ledger.mjs <command> --help" for command-specific details.`);
 }
 
 function main() {
   const { command, opts } = parseCliArgs(process.argv.slice(2));
   if (!command || opts.help || command === "--help" || command === "-h") {
-    printHelp();
+    printHelp(command && !command.startsWith("-") ? command : null);
     return;
   }
 
