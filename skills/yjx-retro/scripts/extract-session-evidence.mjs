@@ -1962,7 +1962,8 @@ function extractSkillFileOps(toolName, cmdText) {
   }
 
   const READ_CMD_RE = /\b(?:Get-Content|Import-|cat|type|head|tail|sed|awk|rg|grep|ReadAllText|ReadAllLines|Get-Item|Get-FileHash)\b/i;
-  const CHECK_ONLY_RE = /\b(?:Test-Path|Exists|wc|ls|stat|file|realpath|readlink|Get-ChildItem|Measure-Object)\b/i;
+  const CHECK_ONLY_RE =
+    /\b(?:Test-Path|Exists|wc|ls|stat|realpath|readlink|Get-ChildItem|Measure-Object)\b|(?:^|[\s;&|])file(?:\s|$)/i;
   const testPathOnlyVars = new Set();
   for (const [vName] of varPaths.entries()) {
     const consumers = varConsumers.get(vName) || [];
