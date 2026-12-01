@@ -44,3 +44,7 @@
 `Antigravity text generation is unavailable for profiles with global hooks or MCP configuration. Select another system model.`
 
 主对话与 MCP 工具调用不受此限制影响。若需恢复后台自动生成，可在 T3 Code 设置中将 System Model 切换为非 Antigravity provider（本轮未实测），或另行验证将 MCP 移入工作区插件目录是否被 ACP 加载（未验证，保留为待核实路径）。
+
+## 活动会话缺少 MCP 时的跨 Provider 委派边界（2026-11-29 实测）
+
+当当前 Antigravity 会话未加载 Notion MCP 且不便重开会话重载配置时，可经 T3 `delegate_task` 异步委派持有官方 Notion MCP 的 Codex 子任务完成有界页面读写与回读（Start every subagent with a fresh context window (do not fork the current conversation).）。实测确认该路径可保留页面内嵌图片、`<database>` 与 `<page>` 标签，但保留标签不等于数据库内记录已同步，父任务指令仍须严格区分已确认事实与未确认计划。排查 `T3_ACP_*` 环境变量时直接枚举环境变量键名（如 `node -e 'console.log(Object.keys(process.env).filter(k => k.startsWith("T3_ACP")))'`），禁止按行截断 `env` 输出或打印变量值进入会话日志。

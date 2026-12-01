@@ -1,11 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtemp, readFile, readdir, rm, symlink} from 'node:fs/promises'
+import {execFile} from 'node:child_process'
+import {mkdtemp, readFile, readdir, rm, symlink, writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import {promisify} from 'node:util'
 import {capturePages, publishArtifact, runDianpingQuery} from '../scripts/dianping-query.mjs'
 import {groupBusinesses, mergeBusinesses, normalizeObservations} from '../scripts/dianping-results.mjs'
-import {toLifeQueryCandidates} from '../../yjx-life-query/scripts/dianping-observations.mjs'
+import {summarizeLifeQueryCandidates, toLifeQueryCandidates} from '../../yjx-life-query/scripts/dianping-observations.mjs'
+
+const execFileAsync = promisify(execFile)
 
 const fixture = JSON.parse(await readFile(new URL('./fixtures/dianping-coffee-ocr.json', import.meta.url), 'utf8'))
 const observations = normalizeObservations(fixture.observations, 'vision-ocr')
@@ -285,4 +289,46 @@ test('partial observations require failure provenance and a consistent timeline'
   assert.throws(() => toLifeQueryCandidates(unknown), /unknown capture stop reason/)
   document.finishedAt = '2000-01-01T00:00:00Z'
   assert.throws(() => toLifeQueryCandidates(document), /timeline/)
+})
+
+test('summary mode drops verbose evidenceRefs while keeping verification and review flags', async (t) => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'dianping-summary-'))
+  t.after(() => rm(directory, {recursive: true, force: true}))
+  const first = page()
+  const document = {
+    schemaVersion: 2, platform: 'dianping', bundleId: 'com.dianping.dpscope',
+    query: fixture.query, method: first.method, readAt: first.readAt, finishedAt: first.readAt,
+    status: 'observations-extracted', factStatus: 'unverified',
+    coverage: {capturedScreens: 1, partial: true, exhaustive: false, stopReason: 'max-pages'},
+    artifacts: [{kind: 'screenshot', path: '/tmp/shot.png'}],
+    pages: [first], businesses: mergeBusinesses([first]),
+  }
+  const summary = summarizeLifeQueryCandidates(document)
+  assert.equal(summary.factStatus, 'unverified')
+  assert.equal(summary.extractionNeedsReview, true)
+  assert.equal(summary.coverage.stopReason, 'max-pages')
+  assert.equal('artifacts' in summary, false)
+  assert.equal(summary.candidates[0].verification, 'unverified')
+  assert.equal(summary.candidates[0].extractionNeedsReview, true)
+  assert.ok(summary.candidates[0].reviewReasons.length > 0)
+  assert.equal(summary.candidates[0].fields.rating.recognitionConfidence, 0.3)
+  assert.equal(summary.candidates[0].fields.rating.factStatus, 'unverified')
+  assert.equal('evidenceRefs' in summary.candidates[0].fields.rating, false)
+  assert.equal('nearbyObservations' in summary.candidates[0], false)
+
+  const inputPath = path.join(directory, 'extraction.json')
+  await writeFile(inputPath, JSON.stringify(document), 'utf8')
+  const scriptPath = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../../yjx-life-query/scripts/dianping-observations.mjs')
+  const {stdout} = await execFileAsync(process.execPath, [scriptPath, inputPath, '--summary'])
+  assert.deepEqual(JSON.parse(stdout), summary)
+
+  const hyphenPath = path.join(directory, '-extraction.json')
+  await writeFile(hyphenPath, JSON.stringify(document), 'utf8')
+  const {stdout: hyphenOut} = await execFileAsync(process.execPath, [scriptPath, '--summary', '--', '-extraction.json'], {cwd: directory})
+  assert.deepEqual(JSON.parse(hyphenOut), summary)
+
+  await assert.rejects(
+    () => execFileAsync(process.execPath, [scriptPath, inputPath, hyphenPath]),
+    /usage: dianping-observations\.mjs/
+  )
 })

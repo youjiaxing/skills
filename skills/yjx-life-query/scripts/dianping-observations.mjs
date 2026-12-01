@@ -152,15 +152,68 @@ export function toLifeQueryCandidates(value) {
   return result
 }
 
+export function summarizeLifeQueryCandidates(value) {
+  const normalized = toLifeQueryCandidates(value)
+  return {
+    query: normalized.query,
+    observedAt: normalized.observedAt,
+    method: normalized.method,
+    factStatus: normalized.factStatus,
+    status: normalized.status,
+    coverage: normalized.coverage,
+    failure: normalized.failure,
+    extractionNeedsReview: normalized.extractionNeedsReview,
+    candidates: normalized.candidates.map((candidate) => ({
+      id: candidate.id,
+      name: candidate.name,
+      section: candidate.section,
+      verification: candidate.verification,
+      fieldPresence: candidate.fieldPresence,
+      extractionNeedsReview: candidate.extractionNeedsReview,
+      reviewReasons: candidate.reviewReasons,
+      possibleDuplicateOf: candidate.possibleDuplicateOf,
+      fields: Object.fromEntries(fields.map((key) => {
+        const field = candidate.fields[key]
+        return [key, field ? {
+          value: field.value,
+          recognitionConfidence: field.recognitionConfidence,
+          ambiguous: field.ambiguous,
+          factStatus: field.factStatus,
+        } : null]
+      })),
+    })),
+  }
+}
+
 export async function readDianpingObservation(filePath) {
   return toLifeQueryCandidates(JSON.parse(await readFile(filePath, 'utf8')))
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   try {
-    const filePath = process.argv[2]
-    if (!filePath) throw new Error('usage: dianping-observations.mjs <extraction.json>')
-    process.stdout.write(`${JSON.stringify(await readDianpingObservation(filePath))}\n`)
+    const args = process.argv.slice(2)
+    let summary = false
+    let endOfOptions = false
+    const positional = []
+    for (const arg of args) {
+      if (!endOfOptions && arg === '--') {
+        endOfOptions = true
+        continue
+      }
+      if (!endOfOptions && arg === '--summary') {
+        summary = true
+        continue
+      }
+      if (!endOfOptions && arg.startsWith('--')) {
+        throw new Error(`unknown option: ${arg}`)
+      }
+      positional.push(arg)
+    }
+    if (positional.length !== 1) throw new Error('usage: dianping-observations.mjs <extraction.json> [--summary]')
+    const [filePath] = positional
+    const raw = JSON.parse(await readFile(filePath, 'utf8'))
+    const output = summary ? summarizeLifeQueryCandidates(raw) : toLifeQueryCandidates(raw)
+    process.stdout.write(`${JSON.stringify(output)}\n`)
   } catch (error) {
     process.stderr.write(error.message + '\n')
     process.exitCode = 1

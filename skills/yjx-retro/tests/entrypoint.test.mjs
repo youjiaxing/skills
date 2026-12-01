@@ -561,3 +561,114 @@ test("session-relations excludes root thread from candidates and suppresses dupl
   assert.ok(withPeer.gaps.some((g) => g.reason === "root-association-item-unresolved" && g.source.includes("msg-peer-send")));
   db.close();
 });
+
+test("extract-session-evidence counts T3 file_search calls and detects agy-proxy compactions", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "retro-agy-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const dbPath = path.join(tmp, "statev2.sqlite");
+  const threadId = "thread-agy-compaction-test";
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE orchestration_v2_projection_threads (
+      thread_id TEXT PRIMARY KEY,
+      title TEXT,
+      created_at TEXT,
+      updated_at TEXT,
+      payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_runs (
+      run_id TEXT PRIMARY KEY,
+      thread_id TEXT,
+      ordinal INTEGER,
+      provider TEXT,
+      provider_instance_id TEXT,
+      provider_thread_id TEXT,
+      status TEXT,
+      requested_at TEXT,
+      completed_at TEXT,
+      payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_provider_threads (
+      provider_thread_id TEXT PRIMARY KEY,
+      thread_id TEXT,
+      provider_instance_id TEXT,
+      driver TEXT,
+      first_run_ordinal INTEGER,
+      last_run_ordinal INTEGER,
+      payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_turn_items (
+      turn_item_id TEXT PRIMARY KEY,
+      thread_id TEXT,
+      run_id TEXT,
+      provider_thread_id TEXT,
+      ordinal INTEGER,
+      type TEXT,
+      status TEXT,
+      updated_at TEXT,
+      payload_json TEXT
+    );
+  `);
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?)"
+  ).run(threadId, "Antigravity Test", "2026-11-29T00:00:00Z", "2026-11-29T00:05:00Z", JSON.stringify({ worktreePath: tmp }));
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?, ?, ?, ?)"
+  ).run("pt-agy-1", threadId, "antigravity", "antigravity", 1, 2, JSON.stringify({}));
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  ).run("run-1", threadId, 1, "antigravity", "antigravity", "pt-agy-1", "completed", "2026-11-29T00:00:00Z", "2026-11-29T00:01:00Z", JSON.stringify({ model: "gemini-4-neon" }));
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  ).run("run-2", threadId, 2, "antigravity", "antigravity", "pt-agy-1", "completed", "2026-11-29T00:02:00Z", "2026-11-29T00:03:00Z", JSON.stringify({ model: "gemini-4-neon" }));
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  ).run("ti-1", threadId, "run-1", "pt-agy-1", 1000001, "user_message", "completed", "2026-11-29T00:00:01Z",
+    JSON.stringify({ startedAt: "2026-11-29T00:00:01Z", text: "查一下开封小火车入口" }));
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  ).run("ti-2", threadId, "run-1", "pt-agy-1", 1000002, "file_search", "completed", "2026-11-29T00:00:10Z",
+    JSON.stringify({ startedAt: "2026-11-29T00:00:05Z", completedAt: "2026-11-29T00:00:10Z", title: "Searched 万岁山 小火车 入口", pattern: "万岁山 小火车 入口", results: [{ title: "万岁山东区", snippet: "入口在东区" }] }));
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  ).run("ti-3", threadId, "run-1", "pt-agy-1", 1000003, "file_search", "completed", "2026-11-29T00:00:15Z",
+    JSON.stringify({ startedAt: "2026-11-29T00:00:11Z", completedAt: "2026-11-29T00:00:15Z", pattern: "sed -i skills/yjx-retro/SKILL.md" }));
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  ).run("ti-4", threadId, "run-1", "pt-agy-1", 1000004, "assistant_message", "completed", "2026-11-29T00:00:20Z",
+    JSON.stringify({ startedAt: "2026-11-29T00:00:20Z", text: "已查到小火车在东区附近。" }));
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  ).run("ti-5", threadId, "run-2", "pt-agy-1", 2000001, "user_message", "completed", "2026-11-29T00:02:01Z",
+    JSON.stringify({ startedAt: "2026-11-29T00:02:01Z", text: "前门午餐推荐什么" }));
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  ).run("ti-6", threadId, "run-2", "pt-agy-1", 2000002, "assistant_message", "completed", "2026-11-29T00:02:05Z",
+    JSON.stringify({ startedAt: "2026-11-29T00:02:05Z", text: "[agy-proxy] 上下文已达到阈值并自动压缩，继续执行本轮请求。\n\n推荐东直门顺路快餐。" }));
+  db.close();
+
+  const preflight = preflightT3Thread(dbPath, threadId);
+  assert.equal(preflight.route, "full");
+  assert.equal(preflight.rangeCompactions.length, 1);
+  assert.equal(preflight.rangeCompactions[0].driver, "agy-proxy");
+
+  const preflightAtCompaction = preflightT3Thread(dbPath, threadId, { sinceOrdinal: 2000002 });
+  assert.equal(preflightAtCompaction.route, "full");
+  assert.equal(preflightAtCompaction.rangeCompactions.length, 1);
+
+  const report = analyzeT3Thread(dbPath, threadId);
+  assert.equal(report.compactions.length, 1);
+  assert.equal(report.compactions[0].driver, "agy-proxy");
+  assert.equal(report.contextSegments.length, 2);
+  assert.ok(report.contextSegments[1].boundaryReasons.includes("compaction"));
+  assert.equal(report.toolCalls.length, 2);
+  assert.equal(report.toolCalls[0].toolName, "file_search");
+  assert.equal(report.toolCalls[0].commandPreview, "Searched 万岁山 小火车 入口");
+  assert.ok(report.toolCalls[0].outputChars > 0);
+  assert.equal(report.toolCalls[1].commandPreview, "sed -i skills/yjx-retro/SKILL.md");
+  assert.equal(report.skills.fileWrites.length, 0);
+  assert.equal(report.skills.fileReads.length, 0);
+  assert.equal(report.runStats[0].toolCallCount, 2);
+  assert.equal(report.runStats[1].lastAssistantPreview, "推荐东直门顺路快餐。");
+  assert.match(formatMarkdown(report), /driver `agy-proxy`/);
+});

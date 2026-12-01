@@ -16,3 +16,5 @@
 - **抖音官方搜索**：[具体能力页](https://developer.open-douyin.com/docs/resource/zh-CN/dop/ability/search-management/item-search)本次明确实验、不对外开放；[MCP 广场介绍](https://developer.open-douyin.com/docs/resource/zh-CN/dop/ability/mcp-service/mcp-service-desc)不能覆盖此限制。生活服务团购 API 属商家管理。
 - **去哪儿官方接口**：[文档](https://open.qunar.com/developer/doc)面向商家/合作伙伴，不作为已可自助调用的个人接口；酒店文档的 agent 指代理商。
 - **美团优惠助手**：[官方详情](https://developer.meituan.com/ai-hub/skill-list/detail/18)负责领券和会场，不是指定门店团购比较，首版不默认启用；不引入其定时提醒、长期记忆或推广话术。
+- **公共 Nominatim / OSRM（国内地址与算路）**：2026-11-25 实测国内小区及中小地标存在跨省错配与公网 TLS 握手失败风险，不作为中国境内距离与路线实测替代，缺失高德数据时如实标注估计口径。
+- **当日铁路 12306 实时查询边界**：2026-11-25 实测可用于当日班次、余票与票价核对，但响应可能含 UTF-8 BOM（读取须用 `utf-8-sig` 或剥离 BOM），且应按目标站码与时段过滤后输出简表；不代表永久稳定的官方协议契约。

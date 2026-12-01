@@ -17,19 +17,20 @@
 
 ## 大众点评结构化观察
 
-使用已授权 iPhone 查询后，先读取提取 JSON，再将门店记录视为候选发现线索：
+使用已授权 iPhone 查询后，先用 `--summary` 读取精简摘要 JSON（仅需核对坐标或证据框时去掉 `--summary` 读全量），再将门店记录视为候选发现线索，勿自行手写截断脚本剥离复核状态：
 
 ```bash
-node <skill-dir>/scripts/dianping-observations.mjs /tmp/dianping-result.json
+node <skill-dir>/scripts/dianping-observations.mjs /tmp/dianping-result.json --summary
 ```
 
-适配器接受 v2 分页观察及旧 v1 单屏观察，校验 App 身份、查询时间、字段值范围与 v2 证据引用。旧 v1 强制要求复核；新 v2 从原始 observations 重新检查字段、置信度和复核原因，保留 failure、coverage、artifacts、每个字段的 recognitionConfidence、歧义标记和 evidenceRefs。extractionNeedsReview=false 仅表示当前抽取规则未发现疑点，不代表内容正确或事实已核实。
+适配器接受 v2 分页观察及旧 v1 单屏观察，校验 App 身份、查询时间、字段值范围与 v2 证据引用。旧 v1 强制要求复核；新 v2 从原始 observations 重新检查字段、置信度和复核原因。`--summary` 保留 `status`、`coverage`、`failure`、`factStatus`、`extractionNeedsReview`、`reviewReasons`、`possibleDuplicateOf` 与字段级 `recognitionConfidence`/歧义标记，省略 `artifacts` 与 `evidenceRefs`；需要定位截图产物或证据框时去掉 `--summary` 读取全量输出。`extractionNeedsReview=false` 仅表示当前抽取规则未发现疑点，不代表内容正确或事实已核实。
 
 先检查 status 与 coverage.stopReason；partial 结果只可使用已成功捕获的页面，遇到验证或登录不得继续滚动。默认最多 3 屏，范围以 capturedScreens 为准，exhaustive 始终为 false；达到上限、重复页或没有新增候选均不证明全站结果已经查完。字段存在比例为 fieldPresence，不是可信度评分。低识别分数不应通过正则或固定权重人为提高。
 
 消费规则：
 
 - 先把 App 记录用于发现名称和候选分店。逐个打开决定性候选，核对完整门店名和所在商圈；仅因名称相似、距离近、排序靠前或出现在“推荐”区，不算身份已确认。
+- 消费与转述候选时必须保留 `unverified`、`extractionNeedsReview` 与 `reviewReasons` 提示，未经详情页或视觉复核不得升级为“已核实高分”或“不踩雷”；店名包含目标地标不证明紧邻该地标，须以具体地址或地图距离核实位置。
 - 评分、评价数、人均、优惠、距离和营业状态都是查询时页面观察值。只有当前回答需要的字段才继续核验；动态价格/营业状态应以当前具体门店或产品页面为准，无法核验时保留平台观察标注和查询时间。
 - App 记录不提供原帖/单条评论的可引用链接，不单独作为体验结论的充分依据。需要评价内容时进入对应门店的具体评价或原始内容页面；页面无法打开就说明证据缺口。
 - 抽取器返回的记录不是推荐排序。推荐仍按本文件来源规则、当期信息、用户约束和同口径比较生成；未核实字段不参与确定性取舍。

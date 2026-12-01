@@ -703,6 +703,28 @@ export function cleanupTempEvidenceFile(targetPath) {
   return { cleaned: true, path: resolved };
 }
 
+const AGY_PROXY_COMPACTION_RE = /^\[agy-proxy\] 上下文已达到阈值并自动压缩[^\n]*(?:\n+|$)/;
+
+function isAgyProxyCompaction(payload) {
+  const text = typeof payload?.text === "string" ? payload.text.trimStart() : "";
+  return AGY_PROXY_COMPACTION_RE.test(text);
+}
+
+function stripAgyProxyCompactionPrefix(text) {
+  if (typeof text !== "string") return "";
+  return text.trimStart().replace(AGY_PROXY_COMPACTION_RE, "").trim();
+}
+
+function extractFileSearchPreview(payload) {
+  if (typeof payload?.title === "string" && payload.title.trim()) {
+    return payload.title.trim();
+  }
+  if (typeof payload?.pattern === "string" && payload.pattern.trim()) {
+    return payload.pattern.trim();
+  }
+  return "";
+}
+
 export function preflightT3Thread(dbPath, rawThreadId, opts = {}) {
   const threadId = normalizeT3ThreadId(rawThreadId);
   const untilOrdinal = opts.untilOrdinal ?? null;
@@ -748,14 +770,18 @@ export function preflightT3Thread(dbPath, rawThreadId, opts = {}) {
       const rs = statsFor(item.run_id);
       if (rs) {
         if (
-          (item.type === "command_execution" || item.type === "dynamic_tool") &&
+          (item.type === "command_execution" || item.type === "dynamic_tool" || item.type === "file_search") &&
           !item.turn_item_id.includes("workspace-preparation")
         ) {
           rs.tools++;
         } else if (item.type === "run_interrupt_request" || item.type === "error") {
           rs.aborts++;
         } else if (item.type === "assistant_message") {
-          const aText = typeof payload.text === "string" ? payload.text.trim() : "";
+          const aText = isAgyProxyCompaction(payload)
+            ? stripAgyProxyCompactionPrefix(payload.text)
+            : typeof payload.text === "string"
+            ? payload.text.trim()
+            : "";
           if (aText) {
             rs.assistantMessages++;
             rs.lastAssistant = aText;
@@ -769,15 +795,26 @@ export function preflightT3Thread(dbPath, rawThreadId, opts = {}) {
         }
       }
 
-      if (item.type === "compaction") {
+      if (item.type === "compaction" || (item.type === "assistant_message" && isAgyProxyCompaction(payload))) {
         compactions.push({
           location: loc,
           itemId: item.turn_item_id,
           ordinal: ord,
           timestamp: payload.completedAt || payload.startedAt || item.updated_at || null,
-          driver: payload.driver || null,
+          driver: item.type === "compaction" ? payload.driver || null : "agy-proxy",
           status: item.status || payload.status || null,
         });
+        if (
+          item.type === "assistant_message" &&
+          activeRetroCandidate &&
+          !activeRetroCandidate.assistantPreview &&
+          (!activeRetroCandidate.runId || item.run_id === activeRetroCandidate.runId)
+        ) {
+          const clean = stripAgyProxyCompactionPrefix(payload.text);
+          if (clean) {
+            activeRetroCandidate.assistantPreview = clean.slice(0, 240);
+          }
+        }
       } else if (item.type === "handoff" && isCrossContextHandoff(payload)) {
         handoffs.push({
           location: loc,
@@ -853,9 +890,12 @@ export function preflightT3Thread(dbPath, rawThreadId, opts = {}) {
         ? currentRetro.ordinal - 1
         : null;
 
+    const rangeStartInclusive = opts.sinceOrdinal !== null && opts.sinceOrdinal !== undefined;
     const inReviewRange = (ord) => {
       if (ord === null) return true;
-      if (rangeStartOrdinal !== null && ord <= rangeStartOrdinal) return false;
+      if (rangeStartOrdinal !== null) {
+        if (rangeStartInclusive ? ord < rangeStartOrdinal : ord <= rangeStartOrdinal) return false;
+      }
       if (effectiveEndOrdinal !== null && ord > effectiveEndOrdinal) return false;
       return true;
     };
@@ -1000,11 +1040,15 @@ function parseT3ToolOutcome(itemType, itemStatus, payload) {
   if (hasStructuredExitCode) {
     exitCodes.push(payload.exitCode);
   }
+  const rawPayloadOut =
+    itemType === "file_search" && payload.output === undefined && payload.results !== undefined
+      ? payload.results
+      : payload.output;
   const rawOut =
-    typeof payload.output === "string"
-      ? payload.output
-      : payload.output !== undefined && payload.output !== null
-      ? JSON.stringify(payload.output)
+    typeof rawPayloadOut === "string"
+      ? rawPayloadOut
+      : rawPayloadOut !== undefined && rawPayloadOut !== null
+      ? JSON.stringify(rawPayloadOut)
       : "";
   const outSummary = parseToolOutputSummary(rawOut);
   if (!hasStructuredExitCode || itemType !== "command_execution") {
@@ -1013,7 +1057,7 @@ function parseT3ToolOutcome(itemType, itemStatus, payload) {
     }
   }
   const isErrorObj =
-    payload.output && typeof payload.output === "object" && payload.output.isError === true;
+    rawPayloadOut && typeof rawPayloadOut === "object" && rawPayloadOut.isError === true;
   const statusFailed = itemStatus === "failed";
   const exitFailed = exitCodes.some((c) => c !== 0);
   const failed = statusFailed || isErrorObj || exitFailed;
@@ -1175,17 +1219,21 @@ export function analyzeT3Thread(dbPath, rawThreadId, opts = {}) {
         lastTs = ts;
       }
 
-      if (item.type === "compaction") {
+      const agyProxyCompaction = item.type === "assistant_message" && isAgyProxyCompaction(payload);
+      const agyProxyRemainder = agyProxyCompaction ? stripAgyProxyCompactionPrefix(payload.text) : "";
+      if (item.type === "compaction" || agyProxyCompaction) {
         pendingContextResetReason = "compaction";
         compactions.push({
           location: loc,
           itemId: item.turn_item_id,
           ordinal: ord,
           timestamp: ts,
-          driver: payload.driver || null,
+          driver: item.type === "compaction" ? payload.driver || null : "agy-proxy",
           status: item.status || payload.status || null,
         });
-        continue;
+        if (item.type === "compaction" || !agyProxyRemainder) {
+          continue;
+        }
       }
 
       if (item.type === "handoff") {
@@ -1313,7 +1361,11 @@ export function analyzeT3Thread(dbPath, rawThreadId, opts = {}) {
       }
 
       if (item.type === "assistant_message") {
-        const text = typeof payload.text === "string" ? payload.text.trim() : "";
+        const text = agyProxyCompaction
+          ? agyProxyRemainder
+          : typeof payload.text === "string"
+          ? payload.text.trim()
+          : "";
         if (text && runStats) {
           runStats.assistantMessageCount++;
           runStats.lastAssistantPreview = oneLine(text, 160);
@@ -1452,15 +1504,19 @@ export function analyzeT3Thread(dbPath, rawThreadId, opts = {}) {
         continue;
       }
 
-      if (item.type === "command_execution" || item.type === "dynamic_tool") {
+      if (item.type === "command_execution" || item.type === "dynamic_tool" || item.type === "file_search") {
         if (item.turn_item_id.includes("workspace-preparation")) continue;
         if (runStats) runStats.toolCallCount++;
         const toolName =
           item.type === "command_execution"
             ? "command_execution"
+            : item.type === "file_search"
+            ? "file_search"
             : payload.toolName || "dynamic_tool";
         const cmdInput =
-          typeof payload.input === "string"
+          item.type === "file_search"
+            ? extractFileSearchPreview(payload)
+            : typeof payload.input === "string"
             ? payload.input
             : JSON.stringify(payload.input ?? "");
         const outSummary = parseT3ToolOutcome(item.type, item.status || payload.status, payload);
@@ -1493,7 +1549,8 @@ export function analyzeT3Thread(dbPath, rawThreadId, opts = {}) {
           }
         }
 
-        const skillOps = extractSkillFileOps(toolName, cmdInput);
+        const skillOps =
+          item.type === "file_search" ? { reads: [], writes: [] } : extractSkillFileOps(toolName, cmdInput);
         if (skillOps.reads.length > 0) {
           skillReads.push({
             callLocation: loc,
@@ -2474,11 +2531,12 @@ function readT3Evidence(db, threadId) {
       ordinal: row.ordinal ?? null, timestamp: p.startedAt || null,
       observedAt: p.updatedAt || row.updated_at || p.completedAt || null,
       type: row.type === "user_message" ? "user" : row.type === "assistant_message" ? "assistant" :
-        ["command_execution", "dynamic_tool"].includes(row.type) ? "tool" : row.type,
+        ["command_execution", "dynamic_tool", "file_search"].includes(row.type) ? "tool" : row.type,
       text: p.text || "", phase: p.phase,
-      toolName: row.type === "command_execution" ? "command_execution" : p.toolName,
-      input: typeof p.input === "string" ? p.input : JSON.stringify(p.input ?? ""),
-      output: p.output, status: row.status, exitCode: p.exitCode,
+      toolName: row.type === "command_execution" ? "command_execution" : row.type === "file_search" ? "file_search" : p.toolName,
+      input: row.type === "file_search" ? extractFileSearchPreview(p) : typeof p.input === "string" ? p.input : JSON.stringify(p.input ?? ""),
+      output: row.type === "file_search" && p.output === undefined ? p.results : p.output,
+      status: row.status, exitCode: p.exitCode,
       childThreadId: p.childThreadId || null, parentSubagentId: p.subagentId || null,
       requestKind: p.requestKind || null,
       prompt: p.prompt || null, completedAt: p.completedAt || null,
@@ -2506,15 +2564,20 @@ function summarizeChildEvidence(data, events, gaps, { isRoot = false } = {}) {
       const cls = classifyUserMessage(e.text);
       if (cls.kind === "skill_injection") skills.push({ location: e.location, name: cls.name, path: cls.path });
       else if (cls.kind === "human") requirements.push({ location: e.location, itemId: e.itemId || null, preview: oneLine(cls.cleanText, 240), truncated: cls.cleanText.length > 240 });
-    } else if (e.type === "assistant" && e.text.trim()) {
-      result = { location: e.location, itemId: e.itemId || null, phase: e.phase || null, preview: oneLine(e.text, 320), truncated: e.text.length > 320 };
+    } else if (e.type === "assistant") {
+      const cleanText = AGY_PROXY_COMPACTION_RE.test(e.text.trimStart())
+        ? stripAgyProxyCompactionPrefix(e.text)
+        : e.text.trim();
+      if (cleanText) {
+        result = { location: e.location, itemId: e.itemId || null, phase: e.phase || null, preview: oneLine(cleanText, 320), truncated: cleanText.length > 320 };
+      }
     } else if (e.type === "error" || e.type === "run_interrupt_request") {
       failures.push({ location: e.location, reason: e.type });
     } else if (e.type === "approval_request") {
       failures.push({ location: e.location, reason: `approval_request (${e.status || "unknown"}, ${e.requestKind || "unknown"}): ${oneLine(e.prompt || "", 120)}` });
     } else if (e.type === "tool") {
       const outcome = parseT3ToolOutcome(
-        e.toolName === "command_execution" ? "command_execution" : "dynamic_tool",
+        e.toolName === "command_execution" ? "command_execution" : e.toolName === "file_search" ? "file_search" : "dynamic_tool",
         e.status,
         { output: e.output, exitCode: e.exitCode }
       );
@@ -2532,7 +2595,7 @@ function summarizeChildEvidence(data, events, gaps, { isRoot = false } = {}) {
       repeat.lastLocation = e.location;
       commands.set(command, repeat);
       if (outcome.failed || outcome.suspiciousPattern) failures.push({ location: e.location, reason: outcome.failureReason || "output-pattern-candidate; model verification required" });
-      const ops = extractSkillFileOps(e.toolName, e.input);
+      const ops = e.toolName === "file_search" ? { reads: [], writes: [] } : extractSkillFileOps(e.toolName, e.input);
       for (const p of ops.reads) {
         skills.push({ location: e.location, path: p, access: "read" });
       }
@@ -2887,8 +2950,9 @@ function formatMarkdown(report) {
   lines.push("");
   lines.push(`## Compactions (${report.compactions.length})`);
   for (const c of report.compactions) {
+    const driverNote = c.driver ? `, driver \`${c.driver}\`` : "";
     const itemNote = c.itemId ? `, item \`${c.itemId}\`` : "";
-    lines.push(`- ${c.location} (ordinal ${c.ordinal}, ${c.timestamp}${itemNote})`);
+    lines.push(`- ${c.location} (ordinal ${c.ordinal}, ${c.timestamp}${driverNote}${itemNote})`);
   }
   if (Array.isArray(report.handoffs) && report.handoffs.length > 0) {
     lines.push("");
