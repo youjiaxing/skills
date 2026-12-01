@@ -37,6 +37,25 @@ function validateWindowsBatchValue(label, value) {
   return str;
 }
 
+const SKIP_PERMISSIONS_FLAG = '--dangerously-skip-permissions';
+
+export function buildUpstreamAcpArgs(passthroughArgs, config = DEFAULT_CONFIG) {
+  const args = Array.isArray(passthroughArgs) ? [...passthroughArgs] : [];
+  if (args[0] !== 'acp' || config?.skipPermissions !== true) {
+    return args;
+  }
+  if (args.includes(SKIP_PERMISSIONS_FLAG)) {
+    return args;
+  }
+  const delimiterIndex = args.indexOf('--');
+  if (delimiterIndex >= 0) {
+    args.splice(delimiterIndex, 0, SKIP_PERMISSIONS_FLAG);
+  } else {
+    args.push(SKIP_PERMISSIONS_FLAG);
+  }
+  return args;
+}
+
 function spawnUpstream(upstreamBinary, upstreamArgs, options = {}) {
   const windowsScript = process.platform === 'win32' && /\.(?:cmd|bat)$/iu.test(upstreamBinary);
   return spawn(upstreamBinary, upstreamArgs, {
@@ -612,7 +631,7 @@ async function main() {
   const res = await runAcpProxy({
     installDir: ctx.installDir,
     upstreamBinary: upstream.binaryPath,
-    upstreamArgs: parsed.passthrough,
+    upstreamArgs: buildUpstreamAcpArgs(parsed.passthrough, config),
     config,
     geminiHome,
   });

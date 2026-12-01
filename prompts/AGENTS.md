@@ -35,9 +35,13 @@ discarded after synthesis and the benefit justifies coordination cost.
 - **Dispatch.** Default to the host's native subagent tool (such as `spawn_agent`
   via `multi_agent_v1`, `Agent`, or `task`, loading its tool group first when
   deferred); use external delegation tools only when host routing rules require
-  them. When the native tool is unavailable or fails, handle ordinary work in
-  the primary agent and report a concrete blocker whenever independent scrutiny
-  or a specific delegation mode is required.
+  them. In T3 Code Antigravity ACP sessions, reserve native `invoke_subagent`
+  for read-only in-workspace work; when a child needs shell commands or
+  out-of-workspace reads, use `delegate_task` or handle the work in the primary
+  agent unless skip-permissions is already confirmed in the current environment
+  or host instructions. When the native tool is unavailable or fails, handle
+  ordinary work in the primary agent and report a concrete blocker whenever
+  independent scrutiny or a specific delegation mode is required.
 - **Early delegation.** Delegate substantial exploration before broad reading.
   Prefer delegation when deciding who should perform evidence-heavy work.
   Handle small targeted lookups and tight editing-and-verification loops

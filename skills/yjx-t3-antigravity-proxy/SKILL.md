@@ -17,7 +17,7 @@ description: 管理 T3 Code 的 Antigravity ACP 上下文封顶代理（macOS �
 
 - `bin/antigravity`（macOS / Linux）或 `bin/antigravity.cmd`（Windows）：固化绝对 `nodePath` 与 `--install-dir`，供 T3 Code 脱离交互式 Shell PATH 直接拉起。
 - `runtime/`：安装时从本 skill 的 `scripts/` 拷贝独立副本，使运行态不依赖源码仓库当前工作区状态。
-- `config.json`：外部可变配置（`defaultCapTokens`、`compactTriggerRatio`、`variantCaps`、`includeFullVariant`），修改后由后续新拉起的 ACP 进程直接生效，无需修改源码。
+- `config.json`：外部可变配置（`defaultCapTokens`、`compactTriggerRatio`、`variantCaps`、`includeFullVariant`、`skipPermissions`），修改后由后续新拉起的 ACP 进程直接生效，无需修改源码。
 - `cache/`：按 SHA-256 键存放已观测模型原生窗口（`models/`）、不可变变体别名映射（`variants/`）与会话所选变体（`sessions/`）。
 
 ## 2. 按任务分支执行
@@ -45,6 +45,9 @@ description: 管理 T3 Code 的 Antigravity ACP 上下文封顶代理（macOS �
 - `compactTriggerRatio`：触发下一轮前置 `/compact` 的比例阈值（默认 `0.9`）。
 - `variantCaps`：额外变体后缀列表（如 `{ "suffix": "-256k", "label": "256k", "capTokens": 256000 }`）。
 - `includeFullVariant`：是否为超过默认封顶的模型暴露原生无封顶 `-full` 档（默认 `true`）。
+- `skipPermissions`：是否在启动上游 `acp` 子命令时自动追加 `--dangerously-skip-permissions`（默认 `true`，仅作用于 `acp` 路径，不作用于 `--login` / `--version` 等非 ACP 透传命令）。支持通过环境变量 `AGY_PROXY_SKIP_PERMISSIONS`（`1`/`true` 或 `0`/`false`）临时覆盖。存量 `config.json` 缺失该键时默认按 `true` 生效；如需关闭，显式写入 `"skipPermissions": false` 后重开会话。
+  - 安全边界：由于 T3 Code 会把运行模式收敛后由宿主侧处理，代理无法按单会话 UI 模式动态切换该 CLI 标志；开启时上游 CLI 会自动放行工具权限，即使 T3 UI 临时切到 `approval-required` 也不会拦截。
+  - 已实机验证边界：2026-12-01 在 T3 Code 新开 Antigravity 会话中实测确认，该标志不会被宿主下发的 `session/set_mode` 覆盖，且可穿透至原生 `invoke_subagent`（子代理执行 `run_command` 与读取工作区外文件均在 1–2 秒内放行，未再出现 60 秒权限超时）；交互式 `ask_question` 弹窗行为未在自动化探针中单独触发。
 
 原生窗口未知时仅暴露上游原始模型 ID，不根据默认封顶猜测并创建档位；收到可靠的实时 `usage_update.size` 后，自动向当前代理进程中受影响的会话发布适用变体，无需新建会话。刷新保留当前模型、变体选择与其他配置；失败时保留待刷新状态，在后续实时用量通知或配置操作结束时重试。已有会话的持久化档位选择会为恢复连续性保留。
 

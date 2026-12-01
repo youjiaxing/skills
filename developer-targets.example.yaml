@@ -29,5 +29,6 @@ prompt_targets: []
 # - ~/.codex/AGENTS.md
 # - ~/.grok/AGENTS.md
 # - ~/.gemini/config/AGENTS.md
+# - ~/.gemini/AGENTS.md        # 供 T3 Code Antigravity 配置同步读取
 # - ~/.claude/CLAUDE.md
 # - ~/.codebuddy/CODEBUDDY.md
