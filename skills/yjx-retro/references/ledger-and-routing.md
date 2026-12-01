@@ -30,7 +30,10 @@
 若前置 `query` 返回了同作用域最近 `applied` 记录：
 
 1. 检查目标文件或近期提交中是否仍能定位到对应规则/脚本；若找不到（或脚本已自动报 `missingFiles`），诚实记为 `missing`（未见落地证据），不得猜成已完成。
-2. 对照本次会话过程：若规则已落地但仍发生同类纠错或绕过，将状态标为 `ineffective`（文字规则失效），优先在本次提议升级为确定性脚本/Hook，或精简重写该规则；验证仍有效则标为 `verified`：
+2. 对照本次会话（或 `yjx-retro-sessions` 的跨会话窗口）过程，判断这条规则要管的情况有没有再次出现，以及出现后有没有少做冤枉活、有没有在无关任务上添乱。不要把「规则还在文件里」或「这轮没再报同样的错」直接记成有效：
+   - 要管的情况再次出现，且目标浪费动作已减少或消失、也未见在范围外添乱：标为 `verified`。
+   - 要管的情况再次出现，但同类纠错或绕过仍在，或能明确把多做的无用功连到这条规则：标为 `ineffective`。过程规则失效或有副作用时，优先提议精简、删改或下沉为确定性脚本/Hook；这与知识沉淀中「最近没用过不等于该删」不是同一标准。
+   - 这轮根本没碰到它要管的情况：不要调用 `mark-followthrough` 写成 `verified`，保持原状态。
    ```bash
    node "<skill-dir>/scripts/retro-ledger.mjs" mark-followthrough --pattern-key "<slug>" --status "<verified|ineffective|missing>" --scope "<project|global>" --cwd "<workspace>" [--note "<简述>"]
    ```
@@ -42,6 +45,7 @@
 1. **跨宿主通用护栏优先**：优先建议新增或加固仓库内确定性脚本、`package.json` script、构建校验或 Git Hook，而非继续给 `AGENTS.md` / `SKILL.md` 追加提示词；**严禁为 Markdown、Prompt、Skill、`AGENTS.md` 等文本型文件创建模拟对话行为测试或对应单元测试**。
 2. **宿主专属 Hook（仅条件匹配时可选）**：仅当确认目标工作环境运行 Claude Code（且项目使用 `.claude/` hooks 或 `hookify`）时，才可补充建议 `PreToolUse` / `PostToolUse` / `Stop` Hook 或 `.claude/hookify.<name>.local.md` 正则防呆规则；不得把单一宿主的 Hook 格式强加为通用前置条件。
 3. **判断型规则才进文档四层**：需要结合上下文做语义权衡的准则，按主 `SKILL.md` 第 3 节四层作用域精确落位。
+4. **常驻动作先看会不会添乱**：提议「结束前必须做 X」这类每次默认都要执行的规定前，先确认它是否经常适用、步骤是否完整；只在部分任务成立或不完整时，写成带条件的脚本/Hook，或写清适用边界，避免在无关任务上空转。
 
 ## 目标文件陈旧性与体量核查
 

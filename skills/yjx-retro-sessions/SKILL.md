@@ -34,7 +34,7 @@ node "<yjx-retro-dir>/scripts/retro-ledger.mjs" query --cwd "<workspace>" --form
 ## 1. 高摩擦切片深挖与可选规则体检
 
 1. **小批量定焦深挖**：优先由主代理直接审阅预扫压缩摘要与 Top K 候选列表；仅对其中确实值得深究的高摩擦会话，通过已定位的 `yjx-retro` 脚本 `extract-session-evidence.mjs` 提取单会话精简索引或 `--item-id` 精准回查关键片段。仅在用户明确授权扩大到大量会话并发拆读时，才委派上下文隔离的只读子代理分段提取（Start every subagent with a fresh context window (do not fork the current conversation).），且子代理只返回带定位的精简证据包。
-2. **前次建议落地回查（Follow-through）**：对照台账 `followThrough` 中最近 `applied` 记录，结合本次跨会话窗口核实规则是否仍在且是否抑制了同类报错/纠错；若已写入规则仍跨会话复发，升级为“精简重写或下沉为确定性护栏”的强证据。
+2. **前次建议落地回查（Follow-through）**：对照台账最近 `applied` 记录，按已安装的 `yjx-retro` 中「前次建议落地回查」规则判断。跨会话窗口里，只有再次出现该规则要管的情况，才能把「同类报错/绕过是否减少」记为 `verified` 或 `ineffective`；窗口内没碰到这类情况，不要标成已验证。若已写入仍复发，或能明确连到该规则的无关任务空转，升级为“精简、删改或下沉为确定性护栏”的强证据。
 3. **存量规则 0-token 静态体检（按需运行）**：用户要求顺带给规则/Skill 库做健康体检，或本次涉及修改现有规则文档时，运行内置静态检查脚本：
    ```bash
    node "<this-skill-dir>/scripts/health-check.mjs" --root "<workspace>" --format md
