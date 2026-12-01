@@ -164,6 +164,29 @@ test('status refresh repairs inferred NO_FINAL_REPLY without resending; true fai
   assert.equal(failed.error.code,'TURN_FAILED');
 });
 
+test('status refresh falls back to CLI snapshot when projection observation fails',async t=>{
+  const input=await setup(t),record={...baseRecord(),requestId:input.requestId,submitted:true,
+    t3Command:input.t3Command,t3BaseDir:'/fixture',route:'t3',createdAt:'2026-11-18T09:00:00Z'};
+  await reserveRecord(input.stateDir,record);
+  const calls=[];
+  const run=async(_command,args)=>{
+    calls.push(args);
+    assert.equal(args[1],'show');
+    return {code:0,data:{thread:{threadId:target,latestRunId:'run-1',activeRunId:null,status:'completed'},messages:[
+      {role:'user',text:'unique-marker',runId:'run-1'},
+      {role:'assistant',text:'完整答复',runId:'run-1'},
+    ]}};
+  };
+  const projectionReader=async()=>{throw new Error('projection unavailable');};
+  const first=await requestT3Status({...input,refresh:true},{run,projectionReader});
+  assert.equal(first.status,'unconfirmed');
+  assert.equal(first.answer,undefined);
+  const second=await requestT3Status({...input,refresh:true},{run,projectionReader});
+  assert.equal(second.status,'completed');
+  assert.equal(second.answer,'完整答复');
+  assert.equal(calls.length,2);
+});
+
 test('mappings are group-scoped and frozen when routing is admitted',async t=>{
   const input=await setup(t),binding={threadId:source,threadTargets:{[source]:{kind:'t3',threadId:target}}};
   validateAgentTargets({bindings:[binding],t3Command:['fictional-t3']});
