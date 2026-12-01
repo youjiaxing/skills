@@ -858,7 +858,7 @@ export function preflightT3Thread(dbPath, rawThreadId, opts = {}) {
 
     const runs = db
       .prepare(
-        "SELECT run_id, ordinal, provider_instance_id, provider_thread_id, status, payload_json FROM orchestration_v2_projection_runs WHERE thread_id = ? ORDER BY ordinal"
+        "SELECT run_id, ordinal, provider, provider_instance_id, provider_thread_id, status, payload_json FROM orchestration_v2_projection_runs WHERE thread_id = ? ORDER BY ordinal"
       )
       .all(threadId)
       .map((r) => {
@@ -944,9 +944,14 @@ export function preflightT3Thread(dbPath, rawThreadId, opts = {}) {
     for (const item of items) {
       const ord = typeof item.ordinal === "number" ? item.ordinal : null;
       if (!inReviewRange(ord)) continue;
-      if (item.provider_thread_id) rangeProviderThreads.add(item.provider_thread_id);
       const run = item.run_id ? runById.get(item.run_id) : null;
-      if (run?.provider_instance_id) rangeProviders.add(run.provider_instance_id);
+      const mainProviderThreadId =
+        item.type === "subagent"
+          ? run?.provider_thread_id || null
+          : item.provider_thread_id || run?.provider_thread_id || null;
+      if (mainProviderThreadId) rangeProviderThreads.add(mainProviderThreadId);
+      const runProvider = run?.provider_instance_id || run?.provider || null;
+      if (runProvider) rangeProviders.add(runProvider);
       if (run && run.freshContext && !seenFreshRunIds.has(run.run_id)) {
         seenFreshRunIds.add(run.run_id);
         rangeFreshContextRuns.push({

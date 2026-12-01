@@ -672,3 +672,114 @@ test("extract-session-evidence counts T3 file_search calls and detects agy-proxy
   assert.equal(report.runStats[1].lastAssistantPreview, "推荐东直门顺路快餐。");
   assert.match(formatMarkdown(report), /driver `agy-proxy`/);
 });
+
+test("preflightT3Thread ignores child provider_thread_id on subagent items when deciding fast vs full route", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "retro-subagent-pt-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const dbPath = path.join(tmp, "statev2.sqlite");
+  const threadId = "thread-subagent-pt-test";
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE orchestration_v2_projection_threads (
+      thread_id TEXT PRIMARY KEY,
+      title TEXT,
+      created_at TEXT,
+      updated_at TEXT,
+      payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_runs (
+      run_id TEXT PRIMARY KEY,
+      thread_id TEXT,
+      ordinal INTEGER,
+      provider TEXT,
+      provider_instance_id TEXT,
+      provider_thread_id TEXT,
+      status TEXT,
+      requested_at TEXT,
+      completed_at TEXT,
+      payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_provider_threads (
+      provider_thread_id TEXT PRIMARY KEY,
+      thread_id TEXT,
+      provider_instance_id TEXT,
+      driver TEXT,
+      first_run_ordinal INTEGER,
+      last_run_ordinal INTEGER,
+      payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_turn_items (
+      turn_item_id TEXT PRIMARY KEY,
+      thread_id TEXT,
+      run_id TEXT,
+      provider_thread_id TEXT,
+      ordinal INTEGER,
+      type TEXT,
+      status TEXT,
+      updated_at TEXT,
+      payload_json TEXT
+    );
+  `);
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?)"
+  ).run(threadId, "Subagent PT Test", "2026-12-01T00:00:00Z", "2026-12-01T00:05:00Z", JSON.stringify({ worktreePath: tmp }));
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?, ?, ?, ?)"
+  ).run("pt-main-1", threadId, "codex", "codex", 1, 1, JSON.stringify({}));
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  ).run("run-1", threadId, 1, "codex", "codex", "pt-main-1", "completed", "2026-12-01T00:00:00Z", "2026-12-01T00:05:00Z", JSON.stringify({ model: "gpt-6.2-sol" }));
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  ).run("ti-u1", threadId, "run-1", "pt-main-1", 1000001, "user_message", "completed", "2026-12-01T00:00:01Z",
+    JSON.stringify({ startedAt: "2026-12-01T00:00:01Z", text: "并行查两段历史" }));
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  ).run("ti-s1", threadId, "run-1", "pt-child-1", 1000002, "subagent", "completed", "2026-12-01T00:00:05Z",
+    JSON.stringify({ startedAt: "2026-12-01T00:00:05Z", childThreadId: "thread:subagent:child-1" }));
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  ).run("ti-s2", threadId, "run-1", "pt-child-2", 1000003, "subagent", "completed", "2026-12-01T00:00:06Z",
+    JSON.stringify({ startedAt: "2026-12-01T00:00:06Z", childThreadId: "thread:subagent:child-2" }));
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  ).run("ti-a1", threadId, "run-1", "pt-main-1", 1000004, "assistant_message", "completed", "2026-12-01T00:01:00Z",
+    JSON.stringify({ startedAt: "2026-12-01T00:01:00Z", text: "已完成汇总。" }));
+  db.close();
+
+  const preflight = preflightT3Thread(dbPath, threadId);
+  assert.equal(preflight.route, "fast");
+  assert.equal(preflight.rangeProviderThreadCount, 1);
+  assert.equal(preflight.subagentEvidenceRequired, true);
+  assert.equal(preflight.subagentCandidates.length, 2);
+
+  // Reverse case: non-subagent items pointing to distinct main provider threads in the same run must still select full
+  const db2 = new DatabaseSync(dbPath);
+  db2.prepare(
+    "INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  ).run("ti-a2", threadId, "run-1", "pt-main-2", 1000005, "assistant_message", "completed", "2026-12-01T00:01:30Z",
+    JSON.stringify({ startedAt: "2026-12-01T00:01:30Z", text: "切到新主线程继续输出。" }));
+  db2.close();
+
+  const preflightMultiMain = preflightT3Thread(dbPath, threadId);
+  assert.equal(preflightMultiMain.route, "full");
+  assert.equal(preflightMultiMain.rangeProviderThreadCount, 2);
+
+  // Fallback case: provider change recorded only in run.provider must also trigger full route
+  const db3 = new DatabaseSync(dbPath);
+  db3.prepare(
+    "DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ?"
+  ).run("ti-a2");
+  db3.prepare(
+    "INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  ).run("run-2", threadId, 2, "claude", null, null, "completed", "2026-12-01T00:02:00Z", "2026-12-01T00:03:00Z", JSON.stringify({}));
+  db3.prepare(
+    "INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  ).run("ti-u2", threadId, "run-2", null, 2000001, "user_message", "completed", "2026-12-01T00:02:01Z",
+    JSON.stringify({ startedAt: "2026-12-01T00:02:01Z", text: "切到 claude 继续" }));
+  db3.close();
+
+  const preflightProviderFallback = preflightT3Thread(dbPath, threadId);
+  assert.equal(preflightProviderFallback.route, "full");
+  assert.deepEqual(preflightProviderFallback.rangeProviders.sort(), ["claude", "codex"]);
+});
