@@ -147,6 +147,25 @@ npx skills add youjiaxing/skills --skill yjx-grill
 
 ---
 
+## 发布 `yjx-goland-ops` 到团队仓
+
+`skills/yjx-goland-ops/` 的发布镜像由个人仓维护脚本生成，脚本位于本仓 `scripts/sync-goland-ops.py`。
+目标团队仓保存生成的 `skills/vk-goland-ops/` 镜像。
+
+首次同步前，在个人仓运行以下 Git 配置命令。把示例地址换成团队仓供成员安装的 SSH 或 HTTPS 克隆地址。该值保存在本机 Git 配置中，用于生成镜像 README 的安装命令。
+
+```bash
+git config --local vk-goland-ops.install-url "git@code.example.invalid:team/skills.git"
+python scripts/sync-goland-ops.py sync --target "/path/to/vk-skills"
+python scripts/sync-goland-ops.py status --target "/path/to/vk-skills"
+python scripts/sync-goland-ops.py install-hook --target "/path/to/vk-skills"
+python -X utf8 -m unittest scripts.test_sync_goland_ops
+```
+
+`install-hook` 会在本仓 Git hook 中登记同步入口。个人仓 `main` 上的本地提交即可触发同步，脚本在目标仓 `master` 上生成本地镜像提交。两仓可独立推送。失败时 hook 会提示并将原因记在个人仓的 Git 目录中。
+
+`status` 按生成内容与团队仓 `master` 的镜像内容比较。镜像提交的 `Source-Commit` 记录来源并用于计算提交说明中的变更范围。源历史改写且旧源提交不再是当前版本的祖先时，下一次同步的提交说明只列最近一笔源变更。
+
 ## 开发者指南
 
 用于本仓库自身的开发维护与本地链接同步（普通 Skill 使用者无需此配置）。
