@@ -531,6 +531,21 @@ def execute = {
         return
     }
     if (operation == 'config.list') { finish([outcome: 'ok', configurations: RunManager.getInstance(p).allSettings.collect { configInfo(it) }]); return }
+    if (operation == 'project.sync') {
+        // Same effect as File > Reload All from Disk, scoped to this project: pick up external edits to .idea storage.
+        record.dispatched = true
+        com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().saveAllDocuments()
+        def ideaDir = LocalFileSystem.getInstance().refreshAndFindFileByPath(p.basePath + '/.idea')
+        if (ideaDir == null) fail('PROJECT_STORAGE_NOT_FOUND', '项目 .idea 目录不存在')
+        com.intellij.openapi.vfs.VfsUtil.markDirtyAndRefresh(false, true, true, ideaDir)
+        // The VFS refresh lets the IDE reload changed storage; scheduling explicitly is a best-effort nudge on IDEs that expose it.
+        def reload = p.getService(com.intellij.configurationStore.StoreReloadManager)
+        def scheduled = reload != null && reload.metaClass.respondsTo(reload, 'scheduleProcessingChangedFiles')
+        if (scheduled) reload.scheduleProcessingChangedFiles()
+        finish([outcome: 'ok', project: [path: p.basePath], storageReload: scheduled ? 'scheduled' : 'vfs-refreshed-only',
+                message: '存储重载为异步；用 config show 核对实际状态'])
+        return
+    }
     if (operation in ['config.show', 'config.check']) {
         def settings = selectedConfig(p)
         def info = configInfo(settings)
@@ -605,17 +620,35 @@ def execute = {
                 def element = new Element('configuration')
                 candidate.configuration.writeExternal(element)
                 settings.configuration.readExternal(element)
+                // readExternal overlays <envs> onto the existing map, so removed keys survive; replace it explicitly.
+                if (patch.containsKey('environment') || patch.containsKey('removeEnvironment'))
+                    settings.configuration.setCustomEnvironment(new HashMap(c.customEnvironment))
                 RunManager.getInstance(p).addConfiguration(settings)
             }
         } as Runnable)
         def targetSettings = operation == 'config.clone' ? candidate : settings
+        // Postcondition: every patched field must now hold the candidate's value.
+        // readExternal can merge rather than replace, so the write alone is not proof.
+        def patchedReaders = [workingDirectory: 'getWorkingDirectory', programArguments: 'getParams', goToolArguments: 'getGoToolParams',
+                              kind: 'getKind', files: 'getFilePaths', package: 'getPackage', directory: 'getDirectoryPath',
+                              environment: 'getCustomEnvironment', removeEnvironment: 'getCustomEnvironment', inheritEnvironment: 'isPassParentEnvironment']
+        def notApplied = patch.keySet().findAll { field ->
+            def reader = patchedReaders[field]
+            def actual = callIf(targetSettings.configuration, reader, null)
+            def expected = callIf(c, reader, null)
+            (actual instanceof Map || expected instanceof Map) ? new HashMap(actual ?: [:]) != new HashMap(expected ?: [:]) :
+                (actual instanceof List || expected instanceof List) ? (actual ?: []).collect { it.toString() } != (expected ?: []).collect { it.toString() } :
+                actual?.toString() != expected?.toString()
+        }.collect { it == 'removeEnvironment' ? 'environment' : it }.unique().sort()
         def expectedRevision = configRevision(targetSettings)
         record.reconcile = {
             if (record.done) return true
             def disk = confirmPersistence(p, targetSettings)
             if (configRevision(targetSettings) == expectedRevision && disk.confirmed) {
-                finish([outcome: 'ok', configuration: configInfo(targetSettings), before: before, persistence: disk,
-                        saveScope: 'normal IDE project save may include other pending settings'])
+                if (notApplied) finish([outcome: 'failed', code: 'PATCH_NOT_APPLIED', fields: notApplied, configuration: configInfo(targetSettings),
+                                        before: before, persistence: disk, message: '保存后的配置与 patch 不一致；按 configuration 核对实际状态，不重放'])
+                else finish([outcome: 'ok', configuration: configInfo(targetSettings), before: before, persistence: disk,
+                             saveScope: 'normal IDE project save may include other pending settings'])
                 return true
             }
             false

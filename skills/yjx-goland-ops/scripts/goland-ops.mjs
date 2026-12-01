@@ -6,7 +6,7 @@ import { Bridge, OpsError, resolveTarget, safeFieldExpression, validateIdentifie
 import path from 'node:path';
 
 const commands = new Set([
-  'project.list', 'project.ensure', 'doctor',
+  'project.list', 'project.ensure', 'project.sync', 'doctor',
   'config.list', 'config.show', 'config.check', 'config.clone', 'config.update',
   'run.start', 'run.status', 'run.stop', 'run.restart', 'attempt.show', 'logs',
   'debug.start', 'debug.list', 'debug.status', 'debug.wait', 'debug.pause', 'debug.continue',
@@ -17,7 +17,7 @@ const help = [
   'GoLand operations via official ideScript (Node >=20; no MCP).',
   'node scripts/goland-ops.mjs <command> [options]',
   '',
-  'project list|ensure   doctor',
+  'project list|ensure|sync   doctor',
   'config list|show|check|clone|update',
   'run start|status|stop|restart    attempt show    logs',
   'debug start|list|status|wait|pause|continue|step-over|stop|stack|variables|eval',

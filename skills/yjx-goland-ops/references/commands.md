@@ -48,7 +48,10 @@ configuration.validation 表示配置检查结果；无法检查或检查失败�
 ```sh
 node <entry> config clone --config "My Server" --name "My Test Server" --patch <patch.json> --project <project> ...
 node <entry> config update --config "My Test Server" --revision <current-revision> --patch <patch.json> --project <project> ...
+node <entry> project sync --project <project>
 ```
+
+`project sync` 相当于对该项目执行“从磁盘全部重新加载”：保存打开的文档，刷新 `.idea` 并让 IDE 重新载入外部修改的配置存储。重新载入是异步的，执行后用 `config show` 核对实际状态。
 
 patch 是私有 JSON 文件，避免将凭据写入 argv、Shell 历史或对话。字段缺省表示不修改；字符串空值清空对应字段，文件列表空数组清空，删除环境变量使用 removeEnvironment。
 
@@ -65,7 +68,7 @@ patch 是私有 JSON 文件，避免将凭据写入 argv、Shell 历史或对话
 }
 ```
 
-kind 可为 FILE、PACKAGE、DIRECTORY；package 字段用于包入口，directory 字段用于目录入口。clone 名称冲突拒绝覆盖；update 要求最新 revision。复制保留启动前任务与其他已识别设置，默认落在个人 workspace；修改保留原来的 local/shared 存储。保存后读取实际配置文件，并在副本展开项目宏核对配置和启动前任务；未确认持久化时返回 unknown 并保留占用，查询原请求可重新核实。正常保存可能落盘其他已有未保存设置，不能据此断言没有其他文件变化。环境值默认遮蔽，日志按需读取但不保证识别任意业务秘密。
+kind 可为 FILE、PACKAGE、DIRECTORY；package 字段用于包入口，directory 字段用于目录入口。clone 名称冲突拒绝覆盖；update 要求最新 revision。复制保留启动前任务与其他已识别设置，默认落在个人 workspace；修改保留原来的 local/shared 存储。保存后读取实际配置文件，并在副本展开项目宏核对配置和启动前任务；未确认持久化时返回 unknown 并保留占用，查询原请求可重新核实。保存后逐项核对 patch 涉及字段的实际值，不符时返回 failed/PATCH_NOT_APPLIED 及字段名；按返回的 configuration 核对实际状态，不重放。正常保存可能落盘其他已有未保存设置，不能据此断言没有其他文件变化。环境值默认遮蔽，日志按需读取但不保证识别任意业务秘密。
 
 ## Debug
 

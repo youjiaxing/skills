@@ -213,6 +213,11 @@ test('real isolated IDE: configuration, Run, diagnostics, logs and Debug', { ski
     assert.deepEqual(clone.configuration.beforeRun, inspected.configuration.beforeRun);
     const update = await command('config.update', { config: 'Probe Copy', revision: clone.configuration.revision, patch: { goToolArguments: '', environment: { CUSTOM: 'value' } } });
     assert.equal(update.configuration.name, 'Probe Copy');
+    assert.ok('CUSTOM' in update.configuration.environment);
+    const removed = await command('config.update', { config: 'Probe Copy', revision: update.configuration.revision, patch: { environment: { KEPT: 'value' }, removeEnvironment: ['CUSTOM'] } });
+    assert.ok(!('CUSTOM' in removed.configuration.environment), 'removeEnvironment must delete the key, not only report ok');
+    assert.ok('KEPT' in removed.configuration.environment);
+    assert.ok(!('CUSTOM' in (await command('config.show', { config: 'Probe Copy' })).configuration.environment));
     await command('config.update', { config: 'Probe Copy', revision: 'stale', patch: { programArguments: 'wrong' } }, 'failed');
     await command('config.clone', { config: 'Probe Run', name: 'Probe Copy' }, 'failed');
     const freshShared = await command('config.show', { config: 'Probe Run' });
