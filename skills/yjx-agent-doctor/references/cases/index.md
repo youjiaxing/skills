@@ -8,6 +8,7 @@
 | Codex | 模型目录有 multi_agent_version 或协作提示，但当前会话没有 spawn_agent/wait 等原生动作；需要区分模型、feature 和工具注入 | [Multi-agent编排动作未注入](codex-third-party.md#multi-agent编排动作未注入) |
 | Codex | 切换模型后 Notion/MCP工具未出现在当前会话，或模型尝试调用未暴露的工具；需要区分工具集合与连接器授权 | [模型切换后的工具暴露](codex-third-party.md#模型切换后的工具暴露) |
 | Codex | 自定义模型目录配置代码工具模式；出现原始代码与JSON参数格式不一致，或尚不清楚第三方接入是否支持该工具格式 | [代码工具载荷失配](codex-third-party.md#工具格式故障) |
+| Codex | 第三方模型反复调用未声明的工具名、DSML 等调用标记漏进正文，或只有点名工具才能执行；需核对工具定义是否到达上游 | [工具定义未到达上游模型](codex-third-party.md#工具定义未到达上游模型) |
 | Codex | 混合模型子代理通信使用v2；需要核实消息投递兼容性，或接收者明确报告初始/后续任务不可读 | [子代理通信失配](codex-third-party.md#子代理通信故障) |
 | Codex | 对已关闭子代理调用 `resume_agent` 并继续发送消息（或恢复会话）后报错 `function tool name "..." is duplicated`；需规避先关再开并定点修复重复工具声明 | [恢复子代理与重复工具声明](codex-third-party.md#恢复子代理与重复工具声明) |
 | T3 Code / Antigravity ACP | 配置了远程 MCP（如 `serverUrl`）但会话看不到工具，或改为 `url` 后启动报错 `Unauthorized` | [配置字段 `serverUrl` 被 ACP 静默忽略](t3-antigravity-mcp.md#配置字段-serverurl-被-acp-静默忽略) / [ACP 无头模式远程 HTTP MCP 鉴权失败](t3-antigravity-mcp.md#acp-无头模式远程-http-mcp-鉴权失败unauthorized) |

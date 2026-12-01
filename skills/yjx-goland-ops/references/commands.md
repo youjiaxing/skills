@@ -35,6 +35,8 @@ node <entry> run stop --session <session> --project <project> ...
 node <entry> attempt show --request <request-id> --project <project> ...
 ```
 
+`run stop` 只发起一次软停止。程序不处理该信号时会话持续为 `stopping`，进程照常运行；此时再次 `run stop`（或在 IDE 中再点 Stop）会被平台升级为强制结束。仅在任务明确授权强制结束时这样做，否则保留会话、报告进程仍在运行并交由用户决定。
+
 示例的 `...` 表示重复提供已选定的 launcher/profile 参数，不是实际传入的参数。配置选择器接受完整精确名称或返回的 ID，session 标识绑定 IDE 实例与运行句柄。会话已终止时日志仍可能可读，但只限 IDE 尚保留的控制台缓冲；游标绑定实例、会话与已读内容指纹，缓冲缩短、替换或换会话会报告 gap。输出受行数及字符数限制。
 
 configuration.validation 表示配置检查结果；无法检查或检查失败不等于通过。SDK、模块、启动前任务用于诊断，不随 config update 改动。start 返回的 processReadyOnly 提醒调用方另行验证业务就绪。

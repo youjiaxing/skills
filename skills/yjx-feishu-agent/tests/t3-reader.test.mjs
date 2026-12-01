@@ -32,7 +32,10 @@ test('read-only session is revoked after a bounded read; concurrent observers sh
   assert.equal(f.calls.length,2);assert.deepEqual(f.calls[0].slice(0,7),['auth','session','issue','--scope','orchestration:read','--ttl','1m']);
   assert.deepEqual(f.calls[1].slice(0,4),['auth','session','revoke','session']);
   assert.deepEqual(f.paths,[`/api/orchestration/threads/${threadId}/bounded`]);
-  assert.equal(applyT3Projection({...record,status:'unconfirmed'},projection).answer,'answer');
+  const updated={...record,status:'unconfirmed'};
+  applyT3Projection(updated,projection);
+  applyT3Projection(updated,projection);
+  assert.equal(updated.answer,'answer');
 });
 
 test('pages history backwards only until the target user message, keeping assistant phases',async()=>{
@@ -46,7 +49,9 @@ test('pages history backwards only until the target user message, keeping assist
   const f=fixture({bounded,pages});
   const projection=await f.reader(record);
   assert.equal(f.paths.length,3);
-  const updated=applyT3Projection({...record,status:'unconfirmed'},projection);
+  const updated={...record,status:'unconfirmed'};
+  applyT3Projection(updated,projection);
+  applyT3Projection(updated,projection);
   assert.equal(updated.status,'completed');assert.equal(updated.answer,'answer');
 });
 
@@ -56,7 +61,10 @@ test('runs older than the bounded window are ended only after a later run starte
     {item:item('run-2','assistant_message',{text:'done',n:1,at:'2026-11-20T01:30:00Z'})},...extra],hasMoreHistory:false});
   let projection=await fixture({bounded:windowOnly([],later,true),pages:[older()]}).reader(record);
   assert.equal(projection.runs.find(run=>run.id==='run-2').status,'completed');
-  assert.equal(applyT3Projection({...record,status:'unconfirmed'},projection).answer,'done');
+  let updated={...record,status:'unconfirmed'};
+  applyT3Projection(updated,projection);
+  applyT3Projection(updated,projection);
+  assert.equal(updated.answer,'done');
 
   projection=await fixture({bounded:windowOnly([],later,true),pages:[older([{item:item('run-2','error',{status:'failed',n:2,at:'2026-11-20T01:40:00Z'})}])]}).reader(record);
   const failed=applyT3Projection({...record,status:'unconfirmed'},projection);

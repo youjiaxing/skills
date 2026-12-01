@@ -1,6 +1,6 @@
 ---
 name: yjx-agent-doctor
-description: 诊断 Agent 及其 CLI 的安装、升级、运行时、MCP 服务接入与 provider 接入故障，或进行新环境预检；包括桌面宿主与底层 harness 的配置桥接、第三方模型与兼容 API 问题，按会话授权给出建议或实施修复。
+description: 诊断 Agent 及其 CLI 的安装、升级、运行时、MCP 服务接入与 provider 接入故障，或进行新环境预检；包括会话工具调用失败（`unsupported call`、`aborted`、调用不存在的工具名）、桌面宿主与底层 harness 的配置桥接、第三方模型与兼容 API 问题，按会话授权给出建议或实施修复。
 ---
 
 # Agent Doctor

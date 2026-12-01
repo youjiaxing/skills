@@ -83,8 +83,9 @@ test('completed unphased runs deliver their last assistant message; phased progr
   const data=projection();
   data.messages.push({threadId:target,runId:'run-1',role:'assistant',text:'最终结论',streaming:false,createdAt:'2026-11-18T10:00:01Z'});
   assert.equal(selectT3FinalAnswer(data.messages,'run-1'),'最终结论');
-  const record=applyT3Projection(baseRecord(),data);
-  assert.equal(record.status,'completed');
+  const record=baseRecord();
+  assert.equal(applyT3Projection(record,data).status,'unconfirmed');
+  assert.equal(applyT3Projection(record,data).status,'completed');
   assert.equal(record.answer,'最终结论');
 
   const ordered=[{runId:'run-1',role:'assistant',text:'later',sequence:2,createdAt:'2026-11-18T09:00:00Z'},
@@ -98,6 +99,26 @@ test('completed unphased runs deliver their last assistant message; phased progr
   assert.equal(selectT3FinalAnswer([phased[0],explicit,phased[2]],'run-1'),explicit.text);
 });
 
+test('completed projections require a stable answer across observations',()=>{
+  const first=projection();
+  first.messages=first.messages.slice(0,2);
+  const record=baseRecord();
+  assert.equal(applyT3Projection(record,first).status,'unconfirmed');
+  const complete=projection('run-1','completed','最终答复');
+  assert.equal(applyT3Projection(record,complete).status,'unconfirmed');
+  assert.equal(record.answer,undefined);
+  assert.equal(applyT3Projection(record,complete).status,'completed');
+  assert.equal(record.answer,'最终答复');
+});
+
+test('a later unphased answer wins over an earlier mislabeled final message',()=>{
+  const messages=[
+    {runId:'run-1',role:'assistant',text:'过程说明',phase:'final_answer',sequence:1},
+    {runId:'run-1',role:'assistant',text:'完整答复',sequence:2},
+  ];
+  assert.equal(selectT3FinalAnswer(messages,'run-1'),'完整答复');
+});
+
 test('snapshot fallback delivers only for the completed original run',()=>{
   const record={...baseRecord(),turnId:null};
   const data={thread:{threadId:target,latestRunId:'run-1',activeRunId:null,status:'completed'},messages:[
@@ -105,6 +126,8 @@ test('snapshot fallback delivers only for the completed original run',()=>{
     {role:'assistant',text:'正在检查实现。',runId:'run-1'},
     {role:'assistant',text:'最终结论',runId:'run-1'},
   ]};
+  applyT3Snapshot(record,data);
+  assert.equal(record.status,'unconfirmed');
   applyT3Snapshot(record,data);
   assert.equal(record.status,'completed');
   assert.equal(record.answer,'最终结论');
@@ -116,7 +139,9 @@ test('snapshot fallback delivers only for the completed original run',()=>{
 
 test('original run result is recovered after later runs without accepting conflicting identity',()=>{
   const data=projection();data.thread.latestRunId='later';
-  const record=applyT3Projection(baseRecord(),data);
+  const record=baseRecord();
+  applyT3Projection(record,data);
+  applyT3Projection(record,data);
   assert.equal(record.status,'completed');assert.equal(record.answer,'final');assert.equal(record.turnId,'run-1');
   const conflict=applyT3Projection({...baseRecord(),turnId:'original'},projection('copy'));
   assert.equal(conflict.status,'unconfirmed');assert.equal(conflict.turnId,'original');assert.equal(conflict.answer,undefined);
@@ -129,7 +154,10 @@ test('status refresh repairs inferred NO_FINAL_REPLY without resending; true fai
   await reserveRecord(input.stateDir,record);
   let reads=0;
   const refreshed=await requestT3Status({...input,refresh:true},{run:async()=>{throw new Error('must not invoke CLI');},projectionReader:async()=>{reads++;return projection();}});
-  assert.equal(refreshed.status,'completed');assert.equal(refreshed.answer,'final');assert.equal(reads,1);
+  assert.equal(refreshed.status,'unconfirmed');
+  const recovered=await requestT3Status({...input,refresh:true},{run:async()=>{throw new Error('must not invoke CLI');},projectionReader:async()=>{reads++;return projection();}});
+  assert.equal(recovered.status,'completed');
+  assert.equal(recovered.answer,'final');assert.equal(reads,2);
   const other=await setup(t);other.requestId='true-failure';
   await reserveRecord(other.stateDir,{...record,requestId:other.requestId,error:{code:'TURN_FAILED'}});
   const failed=await requestT3Status({...other,refresh:true},{projectionReader:async()=>{throw new Error('must not query');}});

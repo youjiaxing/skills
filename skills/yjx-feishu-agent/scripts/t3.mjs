@@ -54,6 +54,24 @@ function isExplicitFinalMessage(message) {
     message?.isFinal === true || message?.final === true || message?.finalAnswer === true;
 }
 
+// Provider projections can become visible in stages after a run is marked
+// completed. Require the same candidate in two observations so an early
+// progress message cannot become the externally visible answer.
+function stableFinalAnswer(record, answer) {
+  if (record.observedFinalAnswer === answer) {
+    record.observedFinalAnswerCount = (record.observedFinalAnswerCount ?? 1) + 1;
+  } else {
+    record.observedFinalAnswer = answer;
+    record.observedFinalAnswerCount = 1;
+  }
+  return record.observedFinalAnswerCount >= 2;
+}
+
+function clearObservedFinalAnswer(record) {
+  delete record.observedFinalAnswer;
+  delete record.observedFinalAnswerCount;
+}
+
 // Callers pass only runs already confirmed completed. Providers that label
 // assistant phases (Codex: commentary/final_answer) must supply a final message;
 // phased progress alone stays unconfirmed. Providers without phase labels (ACP,
@@ -67,6 +85,11 @@ export function selectT3FinalAnswer(messages, runId) {
     typeof message.text === 'string' && message.text.trim());
   const order = message => Number.isInteger(message.sequence) ? message.sequence : (Date.parse(message.createdAt) || 0);
   const ordered = [...candidates].sort((a, b) => order(a) - order(b));
+  const last = ordered.at(-1);
+  // Some ACP projections mark an intermediate message as final_answer and
+  // omit phase on the later complete answer. The latest unphased assistant
+  // message is the stronger terminal signal in that shape.
+  if (last && last.phase == null) return last.text;
   const explicit = ordered.filter(isExplicitFinalMessage);
   if (explicit.length) return explicit.at(-1).text;
   if (ordered.some(message => typeof message.phase === 'string' && message.phase)) return null;
@@ -92,11 +115,13 @@ export function applyT3Snapshot(record, data) {
   const runIsIdle = !data.thread.activeRunId;
   const runIsComplete = data.thread.status === 'completed' && latestIsThisRun && runIsIdle;
   if (identityMatches && harvest.answer && runIsComplete) {
+    if (!stableFinalAnswer(record, harvest.answer)) return record;
     record.status = 'completed';
     record.answer = harvest.answer;
     record.error = null;
     return record;
   }
+  clearObservedFinalAnswer(record);
   if (identityMatches && latestIsThisRun && runIsIdle) {
     if (['failed', 'interrupted', 'cancelled'].includes(data.thread.status)) {
       record.status = data.thread.status === 'cancelled' ? 'interrupted' : data.thread.status;
@@ -143,9 +168,15 @@ export function applyT3Projection(record, projection) {
     const answer = selectT3FinalAnswer(
       projection.messages.filter(m => m.threadId === record.threadId), run.id);
     if (typeof answer === 'string' && answer.trim()) {
+      if (!stableFinalAnswer(record, answer)) {
+        record.status = 'unconfirmed';
+        record.observationState = 'awaiting_final';
+        return record;
+      }
       record.status = 'completed'; record.answer = answer; record.error = null;
     } else { record.status = 'unconfirmed'; record.observationState = 'awaiting_final'; return record; }
   } else {
+    clearObservedFinalAnswer(record);
     record.status = ['queued','preparing','starting'].includes(run.status) ? 'queued' : ['running','waiting'].includes(run.status) ? run.status : 'unconfirmed';
     if (record.status !== 'unconfirmed') record.error = record.status === 'waiting' ? {code:'HOST_INTERACTION_REQUIRED'} : null;
   }
