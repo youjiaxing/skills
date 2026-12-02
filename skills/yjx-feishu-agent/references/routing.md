@@ -32,7 +32,7 @@
 
 ## 接入与回滚
 
-已有授权群升级后自动使用全局规则，默认会话不变。新增群仍须先核对群和允许用户；接收器须停止，bind 共用应用锁。指定 `--thread DEFAULT_UUID` 可设置用户选定的默认会话；省略它只授权该群引用已登记的消息，不选择默认目标。
+已有授权群升级后自动使用全局规则，默认会话不变。新增群先核对群和允许用户，再停止接收器。仅授权引用已登记消息时，同时省略 `--thread` 和 `--t3-thread`。默认指向 Codex 会话时，使用 `--thread DEFAULT_UUID`。默认指向 T3 会话时，按 [T3 接入](t3.md#配置与切换) 使用 `--t3-thread TARGET_UUID`。
 
 ```text
 node skills/yjx-feishu-agent/scripts/receiver.mjs stop

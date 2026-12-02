@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import * as Lark from '@larksuiteoapi/node-sdk';
+import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { readFile, mkdir, appendFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -7,7 +8,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { loadCredentials } from './feishu-credentials.mjs';
-import { defaultStateDir } from './codex.mjs';
+import { defaultStateDir, validateThreadId } from './codex.mjs';
+import { inspectAgentTarget } from './agent-targets.mjs';
 import { lockThread } from './state.mjs';
 import { applyBindingsSnapshot, createReceiver, digest, resultText, validateBindings, writeJournal } from './feishu-core.mjs';
 import { receiverPaths, readJson, atomicJson } from './receiver-runtime.mjs';
@@ -33,7 +35,8 @@ function args(argv) {
   if (!command || command === '--help') return { help: true };
   if (!['diagnose', 'discover', 'bind', 'serve', 'explain-request'].includes(command)) throw new Error('Unknown command');
   const result = { command };
-  const keys = { '--state-dir': 'stateDir', '--chat': 'chatId', '--user': 'user', '--thread': 'threadId', '--codex': 'codex', '--cwd': 'cwd', '--request-id': 'requestId' };
+  const keys = { '--state-dir': 'stateDir', '--chat': 'chatId', '--user': 'user', '--thread': 'threadId', '--codex': 'codex', '--cwd': 'cwd', '--request-id': 'requestId',
+    '--t3-thread': 't3ThreadId', '--require-mention': 'requireMention' };
   while (argv.length) {
     const flag = argv.shift();
     if (flag === '--managed' && command === 'serve' && !result.managed) { result.managed = true; continue; }
@@ -42,7 +45,66 @@ function args(argv) {
     if (!key || !value || result[key]) throw new Error('Invalid command arguments');
     result[key] = value;
   }
+  if (result.t3ThreadId !== undefined || result.requireMention !== undefined) {
+    if (command !== 'bind') throw bindingError('--t3-thread and --require-mention are for bind');
+    if (result.requireMention !== undefined && !['true', 'false'].includes(result.requireMention)) {
+      throw bindingError('--require-mention must be true or false');
+    }
+    if (result.t3ThreadId !== undefined) {
+      if (result.codex || result.cwd) throw bindingError('T3 binding uses the existing receiver configuration');
+      try {
+        result.t3ThreadId = validateThreadId(result.t3ThreadId);
+        result.threadId = result.threadId === undefined ? randomUUID() : validateThreadId(result.threadId);
+      } catch { throw bindingError('--t3-thread and optional --thread must be UUIDs'); }
+      if (result.threadId === result.t3ThreadId) throw bindingError('The source UUID must differ from the T3 target UUID');
+    }
+  }
   return result;
+}
+
+function bindingError(message) {
+  return Object.assign(new Error(message), { safe: true });
+}
+
+async function bindGroup(options, stateDir, configFile) {
+  const { appId } = await loadCredentials(stateDir);
+  const releaseReceiver = await lockThread(path.join(os.homedir(), '.yjx-feishu-agent-receivers'), digest(appId), performance.now());
+  if (!releaseReceiver) throw bindingError('Stop receiver before changing bindings');
+  try {
+    const releaseBindings = await lockThread(stateDir, 'bindings', performance.now() + 8000);
+    if (!releaseBindings) throw bindingError('Bindings file is busy');
+    try {
+      let previous;
+      try { previous = JSON.parse(await readFile(configFile, 'utf8')); }
+      catch (error) { if (error.code !== 'ENOENT') throw bindingError('Cannot read group bindings'); }
+      const config = previous === undefined ? { version: 1, bindings: [] } : structuredClone(previous);
+      if (config.bindings.some(binding => binding.chatId === options.chatId)) throw bindingError('Group already bound');
+      const binding = { chatId: options.chatId, users: [options.user], threadId: options.threadId };
+      if (options.requireMention !== undefined) binding.requireMention = options.requireMention === 'true';
+      const target = options.t3ThreadId ? { kind: 't3', threadId: options.t3ThreadId } : undefined;
+      if (target) {
+        if (!config.t3Command) throw bindingError('Configure the receiver t3Command before binding a T3 target');
+        binding.threadTargets = { [options.threadId]: target };
+      }
+      config.bindings.push(binding);
+      if (options.codex) config.codex = options.codex === 'desktop' ? 'desktop' : path.resolve(options.codex);
+      if (options.cwd) config.cwd = path.resolve(options.cwd);
+      validateBindings(config);
+
+      const receipt = { status: 'bound', chatId: options.chatId, threadId: options.threadId };
+      if (options.requireMention !== undefined) receipt.requireMention = binding.requireMention;
+      if (target) {
+        const inspected = await inspectAgentTarget({ agentTarget: target, t3Command: config.t3Command, t3BaseDir: config.t3BaseDir });
+        if (inspected.state !== 'readable') throw bindingError(`T3 target is not readable and active (${inspected.state})`);
+        const history = path.join(path.dirname(configFile), 'binding-history', `${Date.now()}-${randomUUID()}.json`);
+        await atomicJson(history, { previous, next: config, createdAt: new Date().toISOString() });
+        Object.assign(receipt, { t3ThreadId: target.threadId, history });
+      }
+      await mkdir(path.dirname(configFile), { recursive: true, mode: 0o700 });
+      await writeJournal(configFile, config);
+      print(receipt);
+    } finally { await releaseBindings(); }
+  } finally { await releaseReceiver(); }
 }
 
 async function api(operation) {
@@ -92,7 +154,7 @@ async function pages(operation) {
 export async function main(argv) {
   const options = args([...argv]);
   if (options.help) {
-    process.stdout.write('Usage: node feishu.mjs diagnose|explain-request|discover|bind|serve [--state-dir PATH]\nExplain: --request-id ID prints the stored result and safe reply without sending.\nBind: --chat oc_... --user ou_... [--thread DEFAULT_UUID] [--codex PATH] [--cwd PATH]\nQuote routing is on by default. Omitting --thread authorizes quote-only access without choosing a default chat.\nBound groups forward allowlisted users; @bot is required unless requireMention is false.\n');
+    process.stdout.write('Usage: node feishu.mjs diagnose|explain-request|discover|bind|serve [--state-dir PATH]\nExplain: --request-id ID prints the stored result and safe reply without sending.\nBind Codex or quote-only: --chat oc_... --user ou_... [--thread DEFAULT_UUID] [--codex PATH] [--cwd PATH]\nBind T3: --chat oc_... --user ou_... --t3-thread TARGET_UUID [--thread SOURCE_UUID]\nEither bind mode accepts --require-mention true|false (default true). T3 generates a source UUID if omitted.\nQuote routing is on by default. Omit both thread options to authorize quote-only access.\n');
     return;
   }
   const stateDir = path.resolve(options.stateDir ?? defaultStateDir());
@@ -108,23 +170,8 @@ export async function main(argv) {
     return;
   }
   if (options.command === 'bind') {
-    const credentials = await loadCredentials(stateDir);
-    const releaseConfig = await lockThread(path.join(os.homedir(), '.yjx-feishu-agent-receivers'), digest(credentials.appId), performance.now());
-    if (!releaseConfig) throw new Error('Stop receiver before changing bindings');
-    try {
-    let config;
-    try { config = JSON.parse(await readFile(configFile, 'utf8')); }
-    catch (error) { if (error.code !== 'ENOENT') throw new Error('Cannot read group bindings'); config = { version: 1, bindings: [] }; }
-    if (config.bindings.some((binding) => binding.chatId === options.chatId)) throw new Error('Group already bound; edit bindings.json intentionally to change it');
-    config.bindings.push({ chatId: options.chatId, users: [options.user], threadId: options.threadId });
-    if (options.codex) config.codex = options.codex === 'desktop' ? 'desktop' : path.resolve(options.codex);
-    if (options.cwd) config.cwd = path.resolve(options.cwd);
-    validateBindings(config);
-    await mkdir(path.dirname(configFile), { recursive: true, mode: 0o700 });
-    await writeJournal(configFile, config);
-    print({ status: 'bound', chatId: options.chatId, threadId: options.threadId });
+    await bindGroup(options, stateDir, configFile);
     return;
-    } finally { await releaseConfig(); }
   }
   const credentials = await loadCredentials(stateDir);
   if (options.command === 'serve') runtimeFailurePaths = receiverPaths(credentials.appId);
