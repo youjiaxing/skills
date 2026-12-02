@@ -14,5 +14,7 @@
 | T3 Code / Antigravity ACP | 配置了远程 MCP（如 `serverUrl`）但会话看不到工具，或改为 `url` 后启动报错 `Unauthorized` | [配置字段 `serverUrl` 被 ACP 静默忽略](t3-antigravity-mcp.md#配置字段-serverurl-被-acp-静默忽略) / [ACP 无头模式远程 HTTP MCP 鉴权失败](t3-antigravity-mcp.md#acp-无头模式远程-http-mcp-鉴权失败unauthorized) |
 | T3 Code / Antigravity ACP | 在 macOS GUI 宿主配置 `stdio` MCP 或 `mcp-remote` OAuth 桥接、出现 `Antigravity text generation is unavailable`，或活动会话缺 MCP 需跨 Provider 委派代办 | [mcp-remote 常驻桥接与 GUI PATH 隔离](t3-antigravity-mcp.md#mcp-remote-常驻桥接与-gui-path-隔离) / [全局 mcp_config.json 禁用 Text Generation](t3-antigravity-mcp.md#全局-mcp_configjson-禁用-antigravity-text-generation) / [活动会话缺少 MCP 时的跨 Provider 委派边界](t3-antigravity-mcp.md#活动会话缺少-mcp-时的跨-provider-委派边界2026-11-29-实测) |
 | T3 Code / Antigravity ACP | `full-access` 下调用原生 `invoke_subagent` 执行 shell 或读取工作区外文件 60 秒权限超时，或全局 `AGENTS.md` 未同步进 T3 Antigravity 会话 | [Antigravity 原生子代理 60 秒权限超时与全局规则未同步](t3-antigravity-subagent.md) |
+| T3 Code / Codex (Windows) | `cua_repl` 报 `native pipe is unavailable` / `browser access host is unavailable`、`node_repl` 报 `os error 3`，或 `node_repl_desktop` 报 `requires create_client({ api: 'desktop' })` | [Windows T3 Code 下 cua_repl 与 node_repl 跨宿主边界](t3-windows-chrome-mcp.md#cua-repl-与-node-repl-跨宿主边界) |
+| T3 Code / Chrome (Windows) | 内置预览浏览器登录 Google 被拒、改用 `chrome-devtools-mcp`（Chrome 144+）遇 `/json/version` 404、`--autoConnect` 授权弹窗取舍，或确认新开线程生效边界 | [chrome-devtools-mcp 接管本机 Chrome](t3-windows-chrome-mcp.md#chrome-devtools-mcp-接管本机-chrome) |
 
 目前仅收录上述已核实案例。没有其他Agent、宿主或模型组合的已验证案例，不表示它们必然正常或异常；继续通用调查，并保留验证范围。
