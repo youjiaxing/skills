@@ -25,6 +25,7 @@ export const DEFAULT_CONFIG = {
     { suffix: '-384k', label: '384k', capTokens: 384000 },
   ],
   includeFullVariant: true,
+  skipPermissions: true,
 };
 
 export function hashKey(value) {
@@ -118,6 +119,9 @@ export function normalizeConfig(raw) {
   const includeFullVariant = typeof source.includeFullVariant === 'boolean'
     ? source.includeFullVariant
     : DEFAULT_CONFIG.includeFullVariant;
+  const skipPermissions = typeof source.skipPermissions === 'boolean'
+    ? source.skipPermissions
+    : DEFAULT_CONFIG.skipPermissions;
   const variantCaps = Array.isArray(source.variantCaps)
     ? source.variantCaps
         .filter((item) => item
@@ -139,6 +143,7 @@ export function normalizeConfig(raw) {
     compactTriggerRatio,
     variantCaps,
     includeFullVariant,
+    skipPermissions,
   };
 }
 
@@ -157,6 +162,14 @@ export async function loadConfig(installDir, env = process.env) {
     const overrideRatio = Number(env.AGY_PROXY_COMPACT_RATIO);
     if (Number.isFinite(overrideRatio) && overrideRatio > 0 && overrideRatio <= 1) {
       cfg.compactTriggerRatio = overrideRatio;
+    }
+  }
+  if (typeof env.AGY_PROXY_SKIP_PERMISSIONS === 'string') {
+    const normalized = env.AGY_PROXY_SKIP_PERMISSIONS.trim().toLowerCase();
+    if (normalized === '1' || normalized === 'true') {
+      cfg.skipPermissions = true;
+    } else if (normalized === '0' || normalized === 'false') {
+      cfg.skipPermissions = false;
     }
   }
   return { config: cfg, configPath, exists: parsed.ok };

@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, it } from 'node:test';
 import { promisify } from 'node:util';
 import {
+  buildUpstreamAcpArgs,
   renderPosixLauncher,
   renderWindowsLauncher,
   runRestore,
@@ -17,6 +18,8 @@ import { createAcpProxySession, createLineParser } from '../scripts/lib/acp-prox
 import {
   DEFAULT_CONFIG,
   hashKey,
+  loadConfig,
+  normalizeConfig,
   publishVariantAlias,
   readModelWindow,
   readSessionSelection,
@@ -1163,7 +1166,7 @@ rl.on('line', (line) => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
   if (msg.method === 'initialize') {
-    console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } }));
+    console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, receivedArgs: args } }));
   } else if (msg.method === 'session/new') {
     console.log(JSON.stringify({
       jsonrpc: '2.0',
@@ -1246,6 +1249,7 @@ rl.on('line', (line) => {
     assert.equal(statusRes.installed, true);
     assert.equal(statusRes.settingsPointingToProxy, true);
     assert.equal(statusRes.nodeCheck.ok, true);
+    assert.equal(statusRes.config.skipPermissions, true);
 
     // Non-ACP passthrough preserves stdout and exit code
     const passthroughRun = await new Promise((resolve) => {
@@ -1281,7 +1285,8 @@ rl.on('line', (line) => {
 
     const sendRpc = (obj) => acpChild.stdin.write(`${JSON.stringify(obj)}\n`);
     sendRpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1 } });
-    await waitMsg((m) => m.id === 1);
+    const initRes = await waitMsg((m) => m.id === 1);
+    assert.ok(initRes.result.receivedArgs.includes('--dangerously-skip-permissions'));
 
     sendRpc({ jsonrpc: '2.0', id: 2, method: 'session/new', params: {} });
     const sNew = await waitMsg((m) => m.id === 2);
@@ -1308,5 +1313,48 @@ rl.on('line', (line) => {
     const restoredSettings = JSON.parse(await readFile(settingsPath, 'utf8'));
     assert.deepEqual(restoredSettings.providerInstances.antigravity.config, { existingSetting: 'preserve-me' });
     assert.equal(restoredSettings.theme, 'dark');
+  });
+
+  it('normalizes skipPermissions defaults, supports AGY_PROXY_SKIP_PERMISSIONS overrides, and builds ACP args safely', async () => {
+    assert.equal(DEFAULT_CONFIG.skipPermissions, true);
+    assert.equal(normalizeConfig({}).skipPermissions, true);
+    assert.equal(normalizeConfig({ skipPermissions: false }).skipPermissions, false);
+    assert.equal(normalizeConfig({ skipPermissions: 'false' }).skipPermissions, true);
+
+    const installDir = await makeTempDir('agy-config-');
+    const configPath = path.join(installDir, 'config.json');
+    await writeFileAtomic(configPath, JSON.stringify({ defaultCapTokens: 512000 }), 0o644);
+
+    assert.equal((await loadConfig(installDir, {})).config.skipPermissions, true);
+    assert.equal((await loadConfig(installDir, { AGY_PROXY_SKIP_PERMISSIONS: ' 0 ' })).config.skipPermissions, false);
+    assert.equal((await loadConfig(installDir, { AGY_PROXY_SKIP_PERMISSIONS: ' FALSE ' })).config.skipPermissions, false);
+    assert.equal((await loadConfig(installDir, { AGY_PROXY_SKIP_PERMISSIONS: 'invalid' })).config.skipPermissions, true);
+
+    await writeFileAtomic(configPath, JSON.stringify({ skipPermissions: false }), 0o644);
+    assert.equal((await loadConfig(installDir, {})).config.skipPermissions, false);
+    assert.equal((await loadConfig(installDir, { AGY_PROXY_SKIP_PERMISSIONS: ' True ' })).config.skipPermissions, true);
+    assert.equal((await loadConfig(installDir, { AGY_PROXY_SKIP_PERMISSIONS: '1' })).config.skipPermissions, true);
+
+    const original = ['acp', '--gemini-dir', '/tmp/g'];
+    const withFlag = buildUpstreamAcpArgs(original, { skipPermissions: true });
+    assert.deepEqual(withFlag, ['acp', '--gemini-dir', '/tmp/g', '--dangerously-skip-permissions']);
+    assert.deepEqual(original, ['acp', '--gemini-dir', '/tmp/g']);
+
+    assert.deepEqual(
+      buildUpstreamAcpArgs(['acp', '--dangerously-skip-permissions', '--gemini-dir', '/tmp/g'], { skipPermissions: true }),
+      ['acp', '--dangerously-skip-permissions', '--gemini-dir', '/tmp/g'],
+    );
+    assert.deepEqual(
+      buildUpstreamAcpArgs(['acp', '--gemini-dir', '/tmp/g', '--', 'extra'], { skipPermissions: true }),
+      ['acp', '--gemini-dir', '/tmp/g', '--dangerously-skip-permissions', '--', 'extra'],
+    );
+    assert.deepEqual(
+      buildUpstreamAcpArgs(['acp', '--gemini-dir', '/tmp/g'], { skipPermissions: false }),
+      ['acp', '--gemini-dir', '/tmp/g'],
+    );
+    assert.deepEqual(
+      buildUpstreamAcpArgs(['--login'], { skipPermissions: true }),
+      ['--login'],
+    );
   });
 });

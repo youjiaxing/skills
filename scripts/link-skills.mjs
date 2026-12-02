@@ -22,7 +22,15 @@ export const AGENT_PRESETS = [
   { id: 'claude', label: 'Claude Code', skillTarget: '~/.claude/skills', promptTarget: '~/.claude/CLAUDE.md', antigravity: false, detectDir: '~/.claude' },
   { id: 'grok', label: 'Grok Build', skillTarget: '~/.grok/skills', promptTarget: '~/.grok/AGENTS.md', antigravity: false, detectDir: '~/.grok' },
   { id: 'codebuddy', label: 'CodeBuddy (IDE & CLI)', skillTarget: '~/.codebuddy/skills', promptTarget: '~/.codebuddy/CODEBUDDY.md', antigravity: false, detectDir: '~/.codebuddy' },
-  { id: 'antigravity', label: 'Antigravity IDE & Agy CLI', skillTarget: null, promptTarget: '~/.gemini/config/AGENTS.md', antigravity: true, detectDir: '~/.gemini' },
+  {
+    id: 'antigravity',
+    label: 'Antigravity IDE & Agy CLI',
+    skillTarget: null,
+    promptTarget: '~/.gemini/config/AGENTS.md',
+    promptTargets: ['~/.gemini/config/AGENTS.md', '~/.gemini/AGENTS.md'],
+    antigravity: true,
+    detectDir: '~/.gemini',
+  },
   { id: 'agents-shared', label: 'Agent Skills 通用目录', skillTarget: '~/.agents/skills', promptTarget: null, antigravity: false, detectDir: '~/.agents' },
 ];
 
@@ -565,6 +573,22 @@ function extractPromptEntryTarget(entry) {
   return null;
 }
 
+export function getPresetPromptTargets(preset, env = process.env, home = os.homedir()) {
+  const candidates = Array.isArray(preset?.promptTargets)
+    ? preset.promptTargets
+    : (preset?.promptTarget ? [preset.promptTarget] : []);
+  const seen = new Set();
+  const result = [];
+  for (const raw of candidates) {
+    if (typeof raw !== "string" || raw.trim() === "") continue;
+    const key = pathKey(expandTargetPath(raw, env, home));
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(raw);
+  }
+  return result;
+}
+
 export async function resolveInitialAgentSelection({
   rawTargets = [],
   rawPromptTargets = [],
@@ -581,8 +605,8 @@ export async function resolveInitialAgentSelection({
   }
   const promptKeys = new Map();
   for (const preset of presets) {
-    if (preset.promptTarget) {
-      promptKeys.set(pathKey(expandTargetPath(preset.promptTarget, env, home)), preset.id);
+    for (const target of getPresetPromptTargets(preset, env, home)) {
+      promptKeys.set(pathKey(expandTargetPath(target, env, home)), preset.id);
     }
   }
 
@@ -614,9 +638,9 @@ export async function resolveInitialAgentSelection({
       const hasSkill = preset.skillTarget
         ? configuredTargetKeys.has(pathKey(expandTargetPath(preset.skillTarget, env, home)))
         : false;
-      const hasPrompt = preset.promptTarget
-        ? configuredPromptByKey.has(pathKey(expandTargetPath(preset.promptTarget, env, home)))
-        : false;
+      const hasPrompt = getPresetPromptTargets(preset, env, home).some((target) =>
+        configuredPromptByKey.has(pathKey(expandTargetPath(target, env, home))),
+      );
       const hasAg = Boolean(preset.antigravity && antigravity);
       if (hasSkill || hasPrompt || hasAg) selectedIndexes.push(index);
     });
@@ -658,7 +682,7 @@ export function applyAgentSelection({
     presets.filter((p) => p.skillTarget).map((p) => pathKey(expandTargetPath(p.skillTarget, env, home))),
   );
   const presetPromptKeys = new Set(
-    presets.filter((p) => p.promptTarget).map((p) => pathKey(expandTargetPath(p.promptTarget, env, home))),
+    presets.flatMap((p) => getPresetPromptTargets(p, env, home).map((target) => pathKey(expandTargetPath(target, env, home)))),
   );
 
   const existingTargetEntryByKey = new Map();
@@ -683,6 +707,7 @@ export function applyAgentSelection({
   const uniqueIndexes = [...new Set(selectedIndexes)].filter((idx) => Number.isInteger(idx) && idx >= 0 && idx < presets.length);
   const targets = [];
   const promptTargets = [];
+  const emittedPromptKeys = new Set();
   let antigravity = false;
 
   for (const idx of uniqueIndexes) {
@@ -691,9 +716,11 @@ export function applyAgentSelection({
       const key = pathKey(expandTargetPath(preset.skillTarget, env, home));
       targets.push(existingTargetEntryByKey.get(key) ?? preset.skillTarget);
     }
-    if (preset.promptTarget) {
-      const key = pathKey(expandTargetPath(preset.promptTarget, env, home));
-      promptTargets.push(existingPromptEntryByKey.get(key) ?? preset.promptTarget);
+    for (const target of getPresetPromptTargets(preset, env, home)) {
+      const key = pathKey(expandTargetPath(target, env, home));
+      if (emittedPromptKeys.has(key)) continue;
+      emittedPromptKeys.add(key);
+      promptTargets.push(existingPromptEntryByKey.get(key) ?? target);
     }
     if (preset.antigravity) {
       antigravity = true;
@@ -722,7 +749,8 @@ function describePresetSummary(preset) {
   const parts = [];
   if (preset.skillTarget) parts.push(`skills: ${preset.skillTarget}`);
   else if (preset.antigravity) parts.push("skills: ~/.gemini/config/skills.json");
-  if (preset.promptTarget) parts.push(`prompt: ${preset.promptTarget}`);
+  const promptTargets = getPresetPromptTargets(preset);
+  if (promptTargets.length > 0) parts.push(`prompt: ${promptTargets.join(", ")}`);
   return parts.join(" | ");
 }
 

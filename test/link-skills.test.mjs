@@ -14,6 +14,7 @@ import {
   scanSkills,
   AGENT_PRESETS,
   applyAgentSelection,
+  getPresetPromptTargets,
   resolveInitialAgentSelection,
   runInit,
   selectSkills,
@@ -316,6 +317,7 @@ test('init 统一预设：勾选映射保留自定义目标、标准目标上的
   assert.deepEqual(res1.promptTargets, [
     { target: '~/.codex/AGENTS.md', source: 'prompts.local/codex-custom.md' },
     '~/.gemini/config/AGENTS.md',
+    '~/.gemini/AGENTS.md',
     { target: '~/custom/AGENTS.md', source: 'prompts.local/other.md' },
   ]);
 
@@ -345,4 +347,50 @@ test('init 统一预设：勾选映射保留自定义目标、标准目标上的
   assert.deepEqual(res3.targets, []);
   assert.equal(res3.antigravity, false);
   assert.deepEqual(res3.promptTargets, []);
+});
+
+test('multi-target prompt preset detects, preserves, and deduplicates Antigravity promptTargets', async (t) => {
+  const work = await fixture();
+  t.after(() => rm(work.root, { recursive: true, force: true }));
+  const fakeHome = path.join(work.root, 'home');
+  await mkdir(fakeHome, { recursive: true });
+
+  const agPreset = AGENT_PRESETS.find((p) => p.id === 'antigravity');
+  assert.deepEqual(
+    getPresetPromptTargets(agPreset, process.env, fakeHome),
+    ['~/.gemini/config/AGENTS.md', '~/.gemini/AGENTS.md'],
+  );
+
+  // Deduplicates repeated entries within a preset
+  assert.deepEqual(
+    getPresetPromptTargets(
+      { promptTarget: '~/.gemini/AGENTS.md', promptTargets: ['~/.gemini/AGENTS.md', '~/.gemini/./AGENTS.md'] },
+      process.env,
+      fakeHome,
+    ),
+    ['~/.gemini/AGENTS.md'],
+  );
+
+  // Configuring only ~/.gemini/AGENTS.md still recognizes antigravity preset without treating it as custom
+  const detected = await resolveInitialAgentSelection({
+    rawTargets: [],
+    rawPromptTargets: ['~/.gemini/AGENTS.md'],
+    antigravity: false,
+    home: fakeHome,
+  });
+  const agIndex = AGENT_PRESETS.findIndex((p) => p.id === 'antigravity');
+  assert.deepEqual(detected.selectedIndexes, [agIndex]);
+  assert.deepEqual(detected.customPromptTargets, []);
+
+  // Custom source on ~/.gemini/AGENTS.md is preserved while filling missing ~/.gemini/config/AGENTS.md
+  const applied = applyAgentSelection({
+    selectedIndexes: [agIndex],
+    rawTargets: [],
+    rawPromptTargets: [{ target: '~/.gemini/AGENTS.md', source: 'prompts.local/ag-custom.md' }],
+    home: fakeHome,
+  });
+  assert.deepEqual(applied.promptTargets, [
+    '~/.gemini/config/AGENTS.md',
+    { target: '~/.gemini/AGENTS.md', source: 'prompts.local/ag-custom.md' },
+  ]);
 });

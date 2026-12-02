@@ -6,11 +6,11 @@
 
 - [`AGENTS.md`](AGENTS.md)：跨平台共享的唯一真源，涵盖沟通与交付、工具与技能选择，以及子代理职责、调度、上下文隔离与审查边界。
 
-`developer-targets.local.yaml` 中的 `prompt_targets` 默认支持将以下 6 类 Agent 的用户级全局入口直接软链接至 [`prompts/AGENTS.md`](AGENTS.md)（支持 `AGENTS.md` 的宿主均优先使用 `AGENTS.md`）：
+`developer-targets.local.yaml` 中的 `prompt_targets` 默认支持将以下 5 类 Agent 的用户级全局入口直接软链接至 [`prompts/AGENTS.md`](AGENTS.md)（支持 `AGENTS.md` 的宿主均优先使用 `AGENTS.md`）：
 
 - **Codex（Desktop & CLI）**：`~/.codex/AGENTS.md`
 - **Grok Build**：`~/.grok/AGENTS.md`
-- **Antigravity IDE & Agy CLI**：`~/.gemini/config/AGENTS.md`
+- **Antigravity IDE & Agy CLI / T3 Code**：`~/.gemini/config/AGENTS.md`、`~/.gemini/AGENTS.md`
 - **Claude Code**：`~/.claude/CLAUDE.md`
 - **CodeBuddy（IDE & CLI）**：`~/.codebuddy/CODEBUDDY.md`
 
