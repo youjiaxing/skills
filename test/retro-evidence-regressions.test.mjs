@@ -14,14 +14,14 @@ function fixture(t) {
   t.after(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
   db.exec(`
     CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY,title TEXT,created_at TEXT,deleted_at TEXT,payload_json TEXT);
-    CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY,thread_id TEXT,ordinal INTEGER,provider_instance_id TEXT,provider_thread_id TEXT,status TEXT,payload_json TEXT);
+    CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY,thread_id TEXT,ordinal INTEGER,provider TEXT,provider_instance_id TEXT,provider_thread_id TEXT,status TEXT,payload_json TEXT);
     CREATE TABLE orchestration_v2_projection_turn_items (turn_item_id TEXT PRIMARY KEY,thread_id TEXT,run_id TEXT,provider_thread_id TEXT,ordinal INTEGER,type TEXT,status TEXT,updated_at TEXT,payload_json TEXT);
     CREATE TABLE orchestration_v2_projection_provider_threads (provider_thread_id TEXT,thread_id TEXT,payload_json TEXT);
     CREATE TABLE orchestration_v2_projection_subagents (subagent_id TEXT,thread_id TEXT,run_id TEXT,child_thread_id TEXT,origin TEXT,started_at TEXT);
   `);
   const ts = '2020-01-02T00:00:00.000Z';
   const thread = id => db.prepare('INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,NULL,?)').run(id,id,'2020-01-01T00:00:00Z','{}');
-  const run = (id, n, status='completed') => db.prepare('INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?)').run(id,'root',n,'codex','pt',status,'{}');
+  const run = (id, n, status='completed') => db.prepare('INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?,?)').run(id,'root',n,'codex','codex','pt',status,'{}');
   const item = (id, owner, runId, ordinal, type, payload={}) => db.prepare('INSERT INTO orchestration_v2_projection_turn_items VALUES (?,?,?,?,?,?,?,?,?)').run(id,owner,runId,'pt',ordinal,type,'completed',ts,JSON.stringify({startedAt:ts,...payload}));
   thread('root');
   return {dir,dbPath,db,thread,run,item,ts};

@@ -5,6 +5,7 @@ import {mkdtemp, readFile, readdir, rm, symlink, writeFile} from 'node:fs/promis
 import os from 'node:os'
 import path from 'node:path'
 import {promisify} from 'node:util'
+import {fileURLToPath} from 'node:url'
 import {capturePages, publishArtifact, runDianpingQuery} from '../scripts/dianping-query.mjs'
 import {groupBusinesses, mergeBusinesses, normalizeObservations} from '../scripts/dianping-results.mjs'
 import {summarizeLifeQueryCandidates, toLifeQueryCandidates} from '../../yjx-life-query/scripts/dianping-observations.mjs'
@@ -318,7 +319,7 @@ test('summary mode drops verbose evidenceRefs while keeping verification and rev
 
   const inputPath = path.join(directory, 'extraction.json')
   await writeFile(inputPath, JSON.stringify(document), 'utf8')
-  const scriptPath = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../../yjx-life-query/scripts/dianping-observations.mjs')
+  const scriptPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../yjx-life-query/scripts/dianping-observations.mjs')
   const {stdout} = await execFileAsync(process.execPath, [scriptPath, inputPath, '--summary'])
   assert.deepEqual(JSON.parse(stdout), summary)
 

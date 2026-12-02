@@ -163,13 +163,13 @@ function collectGitDiffFiles(rootDir) {
   if (!isGitRepo(rootDir)) {
     throw new Error(`--diff requires a git repository: ${rootDir}`);
   }
-  const topLevel = fs.realpathSync(
+  const topLevel = fs.realpathSync.native(
     execFileSync('git', ['-C', rootDir, 'rev-parse', '--show-toplevel'], {
       stdio: ['ignore', 'pipe', 'ignore'],
       encoding: 'utf8',
     }).trim(),
   );
-  const realRoot = fs.realpathSync(rootDir);
+  const realRoot = fs.realpathSync.native(rootDir);
   const out = execFileSync('git', ['-C', rootDir, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--', '.'], {
     encoding: 'utf8',
     maxBuffer: 16 * 1024 * 1024,
