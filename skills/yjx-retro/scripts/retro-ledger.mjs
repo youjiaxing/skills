@@ -32,6 +32,7 @@ const LIMITS = {
 
 const VALID_DECISIONS = new Set(["applied", "rejected", "deferred"]);
 const VALID_FOLLOWTHROUGH = new Set(["verified", "ineffective", "missing"]);
+const SKILLS_REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 
 export function getStateDir(explicitDir) {
   return path.resolve(explicitDir || process.env.YJX_RETRO_STATE_DIR || path.join(os.homedir(), ".yjx-retro"));
@@ -84,6 +85,56 @@ function uniqueShortList(items, maxItems) {
     if (out.length >= maxItems) break;
   }
   return out;
+}
+
+function parseTargetFileCandidates(target) {
+  if (!target) return [];
+  const out = [];
+  const stripped = String(target).replace(/\s*(?:（[^）]*）|\([^)]*\))/gu, "");
+  for (const part of stripped.split(/[,、]/)) {
+    const cleaned = part.trim();
+    if (!cleaned || cleaned === "n/a" || cleaned.includes("{") || cleaned.includes("}")) continue;
+    if (
+      cleaned.includes("/") ||
+      cleaned.includes("\\") ||
+      /\.[a-z0-9]+$/i.test(cleaned) ||
+      /^[A-Za-z0-9._-]+$/.test(cleaned)
+    ) {
+      out.push(cleaned);
+    }
+  }
+  return uniqueShortList(out, LIMITS.maxRelatedFiles);
+}
+
+function readKnownProjectRoots(stateDir) {
+  if (!stateDir) return [];
+  const idxPath = path.join(stateDir, "projects.json");
+  if (!fs.existsSync(idxPath)) return [];
+  try {
+    const idx = JSON.parse(fs.readFileSync(idxPath, "utf8"));
+    return Object.values(idx || {})
+      .map((entry) => entry?.root)
+      .filter((root) => typeof root === "string" && root.trim().length > 0);
+  } catch {
+    return [];
+  }
+}
+
+function resolveGlobalBaseRoot({ relPaths, resolvedBaseRoot, prevBaseRoot, stateDir }) {
+  const cleanRel = (relPaths || []).filter((f) => f && !path.isAbsolute(f));
+  if (cleanRel.length === 0) {
+    return resolvedBaseRoot || prevBaseRoot || null;
+  }
+  const candidates = uniqueShortList(
+    [resolvedBaseRoot, prevBaseRoot, SKILLS_REPO_ROOT, ...readKnownProjectRoots(stateDir)],
+    200
+  );
+  for (const root of candidates) {
+    if (cleanRel.some((f) => fs.existsSync(path.resolve(root, f)))) {
+      return root;
+    }
+  }
+  return resolvedBaseRoot || prevBaseRoot || null;
 }
 
 function daysBetween(isoA, isoB) {
@@ -292,6 +343,15 @@ export function recordCandidate({
     mutate(ledger) {
       const existing = ledger.candidates.find((c) => c.patternKey === cleanKey);
       if (!existing) {
+        const entryBaseRoot =
+          scope === "global"
+            ? resolveGlobalBaseRoot({
+                relPaths: cleanFiles,
+                resolvedBaseRoot,
+                prevBaseRoot: null,
+                stateDir: resolvedDir,
+              })
+            : null;
         const entry = {
           patternKey: cleanKey,
           summary: cleanSummary,
@@ -300,7 +360,7 @@ export function recordCandidate({
           seenSessionIds: [sessionId],
           sessions: [sessionId],
           relatedFiles: cleanFiles,
-          ...(resolvedBaseRoot ? { baseRoot: resolvedBaseRoot } : {}),
+          ...(entryBaseRoot ? { baseRoot: entryBaseRoot } : {}),
           firstSeen: nowIso,
           lastSeen: nowIso,
         };
@@ -319,13 +379,14 @@ export function recordCandidate({
       existing.summary = cleanSummary;
       existing.safety = Boolean(existing.safety || safety);
       existing.relatedFiles = uniqueShortList([...(existing.relatedFiles || []), ...cleanFiles], LIMITS.maxRelatedFiles);
-      if (resolvedBaseRoot) {
-        const matchesNew = cleanFiles.some(
-          (f) => !path.isAbsolute(f) && fs.existsSync(path.resolve(resolvedBaseRoot, f))
-        );
-        if (!existing.baseRoot || matchesNew) {
-          existing.baseRoot = resolvedBaseRoot;
-        }
+      if (scope === "global") {
+        const nextBaseRoot = resolveGlobalBaseRoot({
+          relPaths: existing.relatedFiles,
+          resolvedBaseRoot,
+          prevBaseRoot: existing.baseRoot || null,
+          stateDir: resolvedDir,
+        });
+        if (nextBaseRoot) existing.baseRoot = nextBaseRoot;
       }
       existing.lastSeen = nowIso;
       return { action: isNewSession ? "incremented" : "idempotent", entry: existing };
@@ -371,18 +432,19 @@ export function recordDecision({
         [...(prev?.relatedFiles || []), ...relatedFiles],
         LIMITS.maxRelatedFiles
       );
-      let entryBaseRoot = prev?.baseRoot || null;
-      if (resolvedBaseRoot) {
-        const relPaths = uniqueShortList(
-          [...mergedRelatedFiles, ...(target ? [target] : [])],
-          LIMITS.maxRelatedFiles
-        ).filter((f) => !path.isAbsolute(f));
-        const matchesNew = relPaths.some((f) => fs.existsSync(path.resolve(resolvedBaseRoot, f)));
-        const matchesPrev = entryBaseRoot && relPaths.some((f) => fs.existsSync(path.resolve(entryBaseRoot, f)));
-        if (!entryBaseRoot || matchesNew || !matchesPrev) {
-          entryBaseRoot = resolvedBaseRoot;
-        }
-      }
+      const relPaths = uniqueShortList(
+        [...mergedRelatedFiles, ...parseTargetFileCandidates(target)],
+        LIMITS.maxRelatedFiles
+      ).filter((f) => !path.isAbsolute(f));
+      const entryBaseRoot =
+        scope === "global"
+          ? resolveGlobalBaseRoot({
+              relPaths,
+              resolvedBaseRoot,
+              prevBaseRoot: prev?.baseRoot || null,
+              stateDir: resolvedDir,
+            })
+          : prev?.baseRoot || null;
       const entry = {
         patternKey: cleanKey,
         decision,
@@ -443,7 +505,7 @@ export function markFollowThrough({
   });
 }
 
-function checkEntryFiles(files, scope, entryBaseRoot, fallbackCwd) {
+function checkEntryFiles(files, scope, entryBaseRoot, fallbackCwd, extraGlobalRoots = []) {
   const missing = [];
   const unverified = [];
   for (const rel of files || []) {
@@ -453,7 +515,13 @@ function checkEntryFiles(files, scope, entryBaseRoot, fallbackCwd) {
     }
     if (scope === "global") {
       if (entryBaseRoot) {
-        if (!fs.existsSync(path.resolve(entryBaseRoot, rel))) missing.push(rel);
+        const fallbackRoots = uniqueShortList(
+          [entryBaseRoot, fallbackCwd, SKILLS_REPO_ROOT, ...extraGlobalRoots],
+          200
+        );
+        if (!fallbackRoots.some((root) => fs.existsSync(path.resolve(root, rel)))) {
+          missing.push(rel);
+        }
       } else {
         const candidate = path.resolve(fallbackCwd || process.cwd(), rel);
         if (!fs.existsSync(candidate)) unverified.push(rel);
@@ -497,6 +565,7 @@ export function queryLedger({
   const rejectedKeys = [];
   const deferredItems = [];
   const followThrough = [];
+  const knownGlobalRoots = readKnownProjectRoots(resolvedDir);
 
   for (const target of scopesToLoad) {
     const ledger = compactLedgerInPlace(readLedgerFile(target.filePath, target.scope, project), nowIso);
@@ -506,7 +575,8 @@ export function queryLedger({
         c.relatedFiles,
         target.scope,
         entryBase,
-        cwd
+        cwd,
+        knownGlobalRoots
       );
       const item = {
         scope: target.scope,
@@ -545,13 +615,16 @@ export function queryLedger({
           resurfaceReady: ageDays >= LIMITS.deferredResurfaceDays,
         });
       } else if (d.decision === "applied") {
-        const filesToCheck = d.relatedFiles?.length ? d.relatedFiles : d.target ? [d.target] : [];
+        const filesToCheck = d.relatedFiles?.length
+          ? d.relatedFiles
+          : parseTargetFileCandidates(d.target);
         const entryBase = target.scope === "global" ? d.baseRoot || null : target.baseRoot;
         const { missing: missingFiles, unverified: unverifiedFiles } = checkEntryFiles(
           filesToCheck,
           target.scope,
           entryBase,
-          cwd
+          cwd,
+          knownGlobalRoots
         );
         followThrough.push({
           scope: target.scope,

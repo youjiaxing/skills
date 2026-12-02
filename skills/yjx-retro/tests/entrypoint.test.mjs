@@ -243,6 +243,42 @@ test("retro-ledger stores baseRoot for global scope and reports legacy cross-rep
   assert.deepEqual(byKey.get("missing-global-with-baseroot").unverifiedFiles, []);
   assert.deepEqual(fromOther.readyCandidates[0].staleFiles, []);
   assert.deepEqual(fromOther.readyCandidates[0].unverifiedFiles, []);
+
+  // Cross-repo global decision recorded from otherRoot (where skills/demo/SKILL.md does not exist)
+  // must resolve baseRoot against known project roots / fallback roots and split multi-file targets.
+  recordDecision({
+    stateDir,
+    scope: "project",
+    cwd: skillsRoot,
+    patternKey: "multi-target-without-files",
+    decision: "applied",
+    summary: "Multi-file target string without relatedFiles",
+    target: "skills/demo/SKILL.md, skills/demo/SKILL.md（入口、验收说明）",
+    sessionId: "s-3",
+    nowIso: "2026-11-24T13:00:00Z",
+  });
+  recordDecision({
+    stateDir,
+    scope: "global",
+    cwd: otherRoot,
+    patternKey: "cross-repo-global-from-other-cwd",
+    decision: "applied",
+    summary: "Global skill edit recorded while cwd is another project repo",
+    target: "skills/demo/SKILL.md",
+    relatedFiles: ["skills/demo/SKILL.md"],
+    sessionId: "s-3",
+    nowIso: "2026-11-24T14:00:00Z",
+  });
+
+  const projectFromSkills = queryLedger({ stateDir, scope: "project", cwd: skillsRoot });
+  const multiEntry = projectFromSkills.followThrough.find((f) => f.patternKey === "multi-target-without-files");
+  assert.ok(multiEntry);
+  assert.deepEqual(multiEntry.missingFiles, []);
+
+  const crossFromOther = queryLedger({ stateDir, scope: "global", cwd: otherRoot });
+  const crossEntryOther = crossFromOther.followThrough.find((f) => f.patternKey === "cross-repo-global-from-other-cwd");
+  assert.ok(crossEntryOther);
+  assert.deepEqual(crossEntryOther.missingFiles, []);
 });
 
 test("retro-ledger query returns follow-through entries up to --limit", (t) => {
