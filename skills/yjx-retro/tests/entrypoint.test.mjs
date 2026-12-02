@@ -819,3 +819,123 @@ test("preflightT3Thread ignores child provider_thread_id on subagent items when 
   assert.equal(preflightProviderFallback.route, "full");
   assert.deepEqual(preflightProviderFallback.rangeProviders.sort(), ["claude", "codex"]);
 });
+
+test("extract-session-evidence detects agy-proxy compaction after leading warning lines without false positives on quoted prose", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "retro-agy-warn-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const dbPath = path.join(tmp, "statev2.sqlite");
+  const threadId = "thread-agy-warning-compaction-test";
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE orchestration_v2_projection_threads (
+      thread_id TEXT PRIMARY KEY,
+      title TEXT,
+      created_at TEXT,
+      updated_at TEXT,
+      payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_runs (
+      run_id TEXT PRIMARY KEY,
+      thread_id TEXT,
+      ordinal INTEGER,
+      provider TEXT,
+      provider_instance_id TEXT,
+      provider_thread_id TEXT,
+      status TEXT,
+      requested_at TEXT,
+      completed_at TEXT,
+      payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_provider_threads (
+      provider_thread_id TEXT PRIMARY KEY,
+      thread_id TEXT,
+      provider_instance_id TEXT,
+      driver TEXT,
+      first_run_ordinal INTEGER,
+      last_run_ordinal INTEGER,
+      payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_turn_items (
+      turn_item_id TEXT PRIMARY KEY,
+      thread_id TEXT,
+      run_id TEXT,
+      provider_thread_id TEXT,
+      ordinal INTEGER,
+      type TEXT,
+      status TEXT,
+      updated_at TEXT,
+      payload_json TEXT
+    );
+  `);
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?)"
+  ).run(threadId, "Antigravity Warning Compaction Test", "2026-12-02T00:00:00Z", "2026-12-02T00:05:00Z", JSON.stringify({ worktreePath: tmp }));
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?, ?, ?, ?)"
+  ).run("pt-agy-w1", threadId, "antigravity", "antigravity", 1, 3, JSON.stringify({}));
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  ).run("run-1", threadId, 1, "antigravity", "antigravity", "pt-agy-w1", "completed", "2026-12-02T00:00:00Z", "2026-12-02T00:01:00Z", JSON.stringify({ model: "gemini-4-hydrogen-384k" }));
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  ).run("run-2", threadId, 2, "antigravity", "antigravity", "pt-agy-w1", "completed", "2026-12-02T00:02:00Z", "2026-12-02T00:03:00Z", JSON.stringify({ model: "gemini-4-hydrogen-384k" }));
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  ).run("run-3", threadId, 3, "antigravity", "antigravity", "pt-agy-w1", "completed", "2026-12-02T00:04:00Z", "2026-12-02T00:05:00Z", JSON.stringify({ model: "gemini-4-hydrogen-384k" }));
+
+  // Run 1: prose quoting the banner must NOT be misclassified as compaction
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  ).run("ti-w-1", threadId, "run-1", "pt-agy-w1", 1000001, "user_message", "completed", "2026-12-02T00:00:01Z",
+    JSON.stringify({ startedAt: "2026-12-02T00:00:01Z", text: "说明一下压缩提示格式" }));
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  ).run("ti-w-2", threadId, "run-1", "pt-agy-w1", 1000002, "assistant_message", "completed", "2026-12-02T00:00:10Z",
+    JSON.stringify({ startedAt: "2026-12-02T00:00:10Z", text: "复盘说明：\n[agy-proxy] 上下文已达到阈值并自动压缩，继续执行本轮请求。" }));
+
+  // Run 2: real agy-proxy compaction preceded by upstream ⚠ warning line with no reply remainder
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  ).run("ti-w-3", threadId, "run-2", "pt-agy-w1", 2000001, "user_message", "completed", "2026-12-02T00:02:01Z",
+    JSON.stringify({ startedAt: "2026-12-02T00:02:01Z", text: "提交并推送" }));
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  ).run("ti-w-4", threadId, "run-2", "pt-agy-w1", 2000002, "assistant_message", "completed", "2026-12-02T00:02:10Z",
+    JSON.stringify({ startedAt: "2026-12-02T00:02:10Z", text: "\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n[agy-proxy] 上下文已达到阈值并自动压缩，继续执行本轮请求。\n\n" }));
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  ).run("ti-w-5", threadId, "run-2", "pt-agy-w1", 2000003, "assistant_message", "completed", "2026-12-02T00:02:20Z",
+    JSON.stringify({ startedAt: "2026-12-02T00:02:20Z", text: "已提交并推送完成。" }));
+
+  // Run 3: leading warning + compaction banner + inline remainder in same assistant_message (CRLF)
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  ).run("ti-w-6", threadId, "run-3", "pt-agy-w1", 3000001, "user_message", "completed", "2026-12-02T00:04:01Z",
+    JSON.stringify({ startedAt: "2026-12-02T00:04:01Z", text: "继续收尾" }));
+  db.prepare(
+    "INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  ).run("ti-w-7", threadId, "run-3", "pt-agy-w1", 3000002, "assistant_message", "completed", "2026-12-02T00:04:10Z",
+    JSON.stringify({ startedAt: "2026-12-02T00:04:10Z", text: "⚠ RATE_LIMIT: retrying\r\n\r\n[agy-proxy] 上下文已达到阈值并自动压缩，继续执行本轮请求。\r\n\r\n收尾全部完成。" }));
+  db.close();
+
+  const preflightRun1Only = preflightT3Thread(dbPath, threadId, { untilOrdinal: 1000002 });
+  assert.equal(preflightRun1Only.route, "fast");
+  assert.equal(preflightRun1Only.rangeCompactions.length, 0);
+
+  const preflight = preflightT3Thread(dbPath, threadId);
+  assert.equal(preflight.route, "full");
+  assert.equal(preflight.rangeCompactions.length, 2);
+  assert.deepEqual(
+    preflight.rangeCompactions.map((c) => c.ordinal),
+    [2000002, 3000002]
+  );
+
+  const report = analyzeT3Thread(dbPath, threadId);
+  assert.equal(report.compactions.length, 2);
+  assert.equal(report.compactions[0].driver, "agy-proxy");
+  assert.equal(report.compactions[1].driver, "agy-proxy");
+  assert.equal(report.runStats[1].assistantMessageCount, 1);
+  assert.equal(report.runStats[1].lastAssistantPreview, "已提交并推送完成。");
+  assert.equal(report.runStats[2].assistantMessageCount, 1);
+  assert.equal(report.runStats[2].lastAssistantPreview, "收尾全部完成。");
+});
