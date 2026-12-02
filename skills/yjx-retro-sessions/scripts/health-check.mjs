@@ -241,12 +241,13 @@ function formatMarkdown(res) {
 }
 
 function parseCliArgs(argv) {
-  const opts = { extraFiles: [] };
+  const opts = { extraFiles: [], failOnError: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--root") opts.rootDir = argv[++i];
     else if (a === "--extra") opts.extraFiles.push(argv[++i]);
     else if (a === "--format") opts.format = argv[++i];
+    else if (a === "--fail-on-error") opts.failOnError = true;
     else if (a === "--help" || a === "-h") opts.help = true;
     else throw new Error(`Unknown argument: ${a}`);
   }
@@ -256,12 +257,15 @@ function parseCliArgs(argv) {
 function main() {
   const opts = parseCliArgs(process.argv.slice(2));
   if (opts.help) {
-    console.log("Usage: health-check.mjs [--root <repo>] [--extra <file> ...] [--format md|json]");
+    console.log("Usage: health-check.mjs [--root <repo>] [--extra <file> ...] [--format md|json] [--fail-on-error]");
     return;
   }
   const res = runHealthCheck(opts);
   if (opts.format === "json") console.log(JSON.stringify(res, null, 2));
   else process.stdout.write(formatMarkdown(res));
+  if (opts.failOnError && res.findings.some((f) => f.severity === "error")) {
+    process.exit(1);
+  }
 }
 
 // Installed skills are symlinks; compare real paths or the script silently skips main().

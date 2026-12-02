@@ -4,7 +4,7 @@
 
 ## 执行前检查
 
-1. 确认工作目录位于当前项目仓库根目录（`/Users/youjiaxing/Code/youjiaxing/skills`）。
+1. 确认工作目录位于当前 `skills` 仓库根目录。
 2. 执行 `git status --porcelain` 检查本地工作区状态。
 
 ## 执行步骤

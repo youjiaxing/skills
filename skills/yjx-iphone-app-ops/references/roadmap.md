@@ -104,7 +104,7 @@ Mac 启动时间为 17:55:05（Asia/Shanghai）；本轮检查在启动约 5 小
 
 通过本 skill 的 `4723` Appium 和 `8100` WDA 端口新建预安装 WDA session，`doctor` 与 `wda-health` 均通过；设备锁屏页面树可读，按恢复流程唤醒后简康记 `com.youjiaxing.familyhealth` 到达前台，`appState=4`。在“历史备份”页完成原生元素读取（标题、刷新）和左上返回元素点击，点击后读取到“iCloud 备份”页及“历史备份记录”，证明真实元素操作、状态观察和导航后置读取闭环成立。操作未触发备份、恢复、刷新、删除或其他业务写入。
 
-视觉验收实际查看了新截图：当前“历史备份”页的标题、备份卡片、状态信息、间距层级、安全区和底部说明可见，未观察到文字遮挡或裁切。截图证据、页面树和结构化观察位于 `/Users/youjiaxing/Code/youjiaxing/skills/tmp/validation/iphone-app-ops-20261102/`；这是本机临时验证目录，不作为跨机器永久证据。
+视觉验收实际查看了新截图：当前“历史备份”页的标题、备份卡片、状态信息、间距层级、安全区和底部说明可见，未观察到文字遮挡或裁切。截图证据、页面树和结构化观察位于仓库忽略目录 `tmp/validation/iphone-app-ops-20261102/`；这是本机临时验证目录，不作为跨机器永久证据。
 
 本节早期验收时 `mobile: getContexts` 仅返回 `NATIVE_APP`，WebView DOM 读取与操作当时受阻，后续修复见下节；原生树中的 `XCUIElementTypeWebView` 不等于可检查 DOM。未执行需要管理员权限的受控断线注入，也不以累计日志升级自动重连的验收结论。
 

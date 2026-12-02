@@ -13,6 +13,8 @@
     "force": "node scripts/link-skills.mjs link --force",
     "prune": "node scripts/link-skills.mjs link --prune",
     "status": "node scripts/link-skills.mjs status",
+    "check": "node skills/yjx-retro-sessions/scripts/health-check.mjs --fail-on-error && node scripts/check-public-hygiene.mjs --diff",
+    "check:all": "node skills/yjx-retro-sessions/scripts/health-check.mjs --fail-on-error && node scripts/check-public-hygiene.mjs",
     "test": "node --test"
   },
   "dependencies": {
