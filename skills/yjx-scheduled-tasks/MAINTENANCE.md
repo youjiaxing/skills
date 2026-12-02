@@ -16,6 +16,8 @@
 
 2026-11-23 跨会话复盘与用户纠正：此前规则让 Agent 以调度记录的 `model_selection_json` 为准，并用新建调度来“改模型”。T3 源码（`apps/server/src/scheduledTasks/ScheduledTaskService.ts` 绑定运行分支注释“The stored selection only seeds fresh threads. A bound run follows the thread's current provider”；`apps/server/src/mcp/OrchestratorMcpService.ts` 创建时复制发起会话模型、更新时保留原值）表明该副本只在调度新建会话时生效（`new_thread` 每次运行、未绑定任务首次运行）。用户也常在绑定会话内直接要求改模型，此时改当前会话即可。第 3 节据此按会话模式区分改法，第 4 节改为回读实际生效的模型。结论基于本机 2026-11-15 的 T3 源码；宿主行为变化时以新源码或实测为准。
 
+2026-12-01 Vikingar 定时审核复盘：未绑定的 `freshSession` 任务两次试跑都进了新建 worktree，并在团队业务仓留下本地分支；把项目 `defaultThreadEnvMode` 改为 `local` 后第二次仍进 worktree。本机 T3 0.1.14-nightly.20261130 的 `server.asar`（`OrchestratorMcpService.scheduledTaskWorkspaceStrategy`：绑定返回 `root`，未绑定返回远端默认分支的 `worktree`；`updateScheduledTask` 仅在绑定状态变化时重算策略）解释了现象；用户在任务编辑界面把“工作区”改为使用项目工作副本并解除旧绑定后，新会话在项目目录运行（`worktreePath: null`）。第 3 节据此补充工作区策略与试跑前目录核对，第 4 节回读加入实际工作目录。不再试改项目或全局默认值来影响调度。
+
 ## 验证与后续维护
 
 首版采用文档工作流，无自有脚本和测试。验证使用静态审阅、一致性、YAML 与包装链接核对；不创建或运行模拟会话、提示词行为测试或对应测试文件。方案独立审查不等于已运行所有宿主的定时任务；实际宿主与执行环境兼容性须按具体任务核实。
