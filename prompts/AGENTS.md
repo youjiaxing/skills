@@ -24,8 +24,6 @@
 
 ## Subagent Orchestration
 
-会话创建的子代理应显式指定使用和主会话一致的模型和推理强度。
-
 Delegate to conserve primary context and cost, and obtain independent scrutiny.
 Exploration benefits from delegation when most intermediate material can be
 discarded after synthesis and the benefit justifies coordination cost.
