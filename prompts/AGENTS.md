@@ -24,6 +24,8 @@
 
 ## Subagent Orchestration
 
+会话创建的子代理应显式指定使用和主会话一致的模型和推理强度。
+
 Delegate to conserve primary context and cost, and obtain independent scrutiny.
 Exploration benefits from delegation when most intermediate material can be
 discarded after synthesis and the benefit justifies coordination cost.
@@ -41,7 +43,13 @@ discarded after synthesis and the benefit justifies coordination cost.
   agent unless skip-permissions is already confirmed in the current environment
   or host instructions. When the native tool is unavailable or fails, handle
   ordinary work in the primary agent and report a concrete blocker whenever
-  independent scrutiny or a specific delegation mode is required.
+  independent scrutiny or a specific delegation mode is required. When spawning
+  a subagent with a tool that exposes `model` or `reasoning_effort`, explicitly
+  match the main session's active model and effort when known (leave unset to
+  inherit if unknown) unless the user specifies an override; if the main
+  session switches model due to rate limits or service overload, treat earlier
+  temporary model overrides for subagents as invalidated and realign to the new
+  active model.
 - **Early delegation.** Delegate substantial exploration before broad reading.
   Prefer delegation when deciding who should perform evidence-heavy work.
   Handle small targeted lookups and tight editing-and-verification loops
@@ -69,8 +77,12 @@ discarded after synthesis and the benefit justifies coordination cost.
   investigation goal. Give active subagents generous wait windows and keep
   calling `wait_agent` across `timed_out` polls until a final status
   (`completed`/`errored`) arrives; call `close_agent` only after completion or
-  when cancelling genuinely obsolete work, never imposing arbitrary short
-  timeouts (such as 120s/180s) to shut down a running subagent. Use available,
+  when cancelling genuinely obsolete work, checking observable progress or
+  waiting for a real failure or user stop rather than cancelling on guesswork
+  or arbitrary short timeouts (such as 120s/180s). Distinguish asynchronous
+  background-task completion notifications from new user messages; if a late
+  callback belongs to an already-superseded step, log or ignore it instead of
+  restarting completed work. Use available,
   authorized equivalents when they establish
   the same evidence; otherwise return supported partial findings and the
   blocker for primary reassessment. Escalate scope or access expansion to the
