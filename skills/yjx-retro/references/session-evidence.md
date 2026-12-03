@@ -47,7 +47,7 @@ node "<skill-dir>/scripts/extract-session-evidence.mjs" --session-id "<thread-id
 node "<skill-dir>/scripts/extract-session-evidence.mjs" --session-id "<thread-or-session-id>" --since-ordinal "<range-start-ordinal>" --format md --output "<temp-evidence-index.md>"
 ```
 
-首次复盘省略 `--since-ordinal`。`--since-ordinal <n>` 只保留 ordinal 不小于 `n` 的记录（会话身份仍从起点之前读取），可与 `--until-ordinal <n>` 组合固定两端。
+复盘当前会话时可省略 `--session-id`（脚本默认依次读取环境变量 `$T3CODE_THREAD_ID`、`$CODEX_THREAD_ID`），或直接传 `"$T3CODE_THREAD_ID"` 避免手敲 UUID 失误；复盘指定子线程或外部会话时再显式传入目标 ID。首次复盘省略 `--since-ordinal`。`--since-ordinal <n>` 只保留 ordinal 不小于 `n` 的记录（会话身份仍从起点之前读取），可与 `--until-ordinal <n>` 组合固定两端。
 
 完整提取会附带逐子线程的精简证据索引；主会话已有上下文、仅缺子代理过程时，使用同一入口的 `--subagents-only`，避免重新输出主会话正文：
 
