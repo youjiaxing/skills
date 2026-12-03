@@ -47,7 +47,11 @@ export function createDeliveryJobs({directory, stateDir, appId, reply, prepareRe
 
   async function applyResult(entry, result) {
     const record = entry.record;
-    const key = `${result.status}:${result.error?.code ?? ''}:${result.delivery ?? ''}`;
+    const category = typeof result.failureReason?.category === 'string' && result.failureReason.category
+      ? result.failureReason.category : '';
+    const key = category
+      ? `${result.status}:${result.error?.code ?? ''}:${result.delivery ?? ''}:${category}`
+      : `${result.status}:${result.error?.code ?? ''}:${result.delivery ?? ''}`;
     if (record.outcomeKey !== key) {
       record.outcomeKey = key;
       record.feedbackRevision = (record.feedbackRevision ?? 0) + 1;
@@ -57,6 +61,8 @@ export function createDeliveryJobs({directory, stateDir, appId, reply, prepareRe
     record.codexStatus = result.status;
     record.codexSubmitted = result.submitted === true;
     record.codexCode = result.error?.code;
+    if (category) record.failureCategory = category;
+    else delete record.failureCategory;
     record.awaitingResult = result.submitted === true && !terminal(result.status);
     record.deliveryVersion = 2;
     record.status = 'pending';

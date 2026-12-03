@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { sendT3, requestT3Status, inspectT3Target, applyT3Snapshot, applyT3Projection, selectT3FinalAnswer } from '../scripts/t3.mjs';
+import { sendT3, requestT3Status, inspectT3Target, applyT3Snapshot, applyT3Projection, selectT3FinalAnswer, sanitizeFailureDetail, extractSubagentResultText } from '../scripts/t3.mjs';
 import { deliverHarvestedFollowUp, writeJournal, createReceiver, digest } from '../scripts/feishu-core.mjs';
 import { targetFor, validateAgentTargets } from '../scripts/agent-targets.mjs';
 import { createMessageRouter } from '../scripts/message-routes.mjs';
@@ -263,4 +263,332 @@ test('receiver delivers a harvested prior follow-up before the current reply',as
   assert.deepEqual(replies,[{id:'om_old',text:'old answer'},{id:'om_in',text:'new answer'}]);
   const prior=JSON.parse(await readFile(path.join(directory,priorId + '.json'),'utf8'));
   assert.equal(prior.codexStatus,'completed');assert.equal(prior.answerFollowUpAttempted,true);
+});
+
+test('applySendReceipt keeps non-terminal submitted/queued even when receipt carries terminal status',async t=>{
+  const input=await setup(t);
+  const res=await sendT3(input,{run:async(_cmd,args)=>{
+    if(args[1]==='show') return readable;
+    return {code:0,data:{threadId:target,runId:'run-1',status:'completed',reply:'early',delivery:'started'}};
+  }});
+  assert.equal(res.turnId,'run-1');
+  assert.equal(res.status,'submitted');
+  assert.equal(res.answer,null);
+
+  const failedReceipt=await sendT3({...input,requestId:'r-fail-receipt',message:'m2'},{run:async(_cmd,args)=>{
+    if(args[1]==='show') return readable;
+    return {code:0,data:{threadId:target,runId:'run-2',status:'failed',delivery:'queued'}};
+  }});
+  assert.equal(failedReceipt.turnId,'run-2');
+  assert.equal(failedReceipt.status,'queued');
+  assert.equal(failedReceipt.error,null);
+});
+
+test('same-turn consumed subagent and active task_cancel settle cleanly while holding sibling waits',()=>{
+  // 1. Same-turn consumed subagent (observedByRunId === runId)
+  const sameRunProj={
+    thread:{id:target},
+    runs:[{id:'run-1',threadId:target,ordinal:1,status:'completed',startedAt:'2026-11-18T10:00:00Z',completedAt:'2026-11-18T10:01:00Z'}],
+    messages:[
+      {threadId:target,runId:'run-1',role:'user',text:'unique-marker',sequence:0},
+      {threadId:target,runId:'run-1',role:'assistant',text:'同轮完成答复',streaming:false,sequence:1},
+    ],
+    subagents:[{id:'sub-sync',runId:'run-1',origin:'app_owned',status:'completed',completedAt:'2026-11-18T10:00:30Z',
+      completionDelivery:{state:'acknowledged',observedByRunId:'run-1'}}],
+  };
+  const r1=baseRecord();
+  assert.equal(applyT3Projection(r1,sameRunProj).status,'unconfirmed');
+  assert.equal(applyT3Projection(r1,sameRunProj).status,'completed');
+  assert.equal(r1.answer,'同轮完成答复');
+  assert.equal(r1.resolvedRunId,'run-1');
+
+  // 2. Active task_cancel with a sibling still running -> keeps holding until sibling finishes
+  const cancelWithSibling={
+    thread:{id:target},
+    runs:[{id:'run-1',threadId:target,ordinal:1,status:'completed',startedAt:'2026-11-18T10:00:00Z',completedAt:'2026-11-18T10:01:00Z'}],
+    messages:[
+      {threadId:target,runId:'run-1',role:'user',text:'unique-marker',sequence:0},
+      {threadId:target,runId:'run-1',role:'assistant',text:'已派发后台任务',streaming:false,sequence:1},
+    ],
+    subagents:[
+      {id:'sub-cancel',runId:'run-1',origin:'app_owned',status:'cancelled',completedAt:'2026-11-18T10:00:20Z',completionDelivery:{state:'disposed'}},
+      {id:'sub-alive',runId:'run-1',origin:'app_owned',status:'running',completionDelivery:{state:'pending'}},
+    ],
+    cancelledTaskCalls:[{runId:'run-1',taskId:'sub-cancel'}],
+  };
+  const r2=baseRecord();
+  applyT3Projection(r2,cancelWithSibling);
+  assert.equal(r2.status,'running');
+  assert.equal(r2.observationState,'awaiting_delegated');
+  assert.ok(r2.delegationPendingRunIds.includes('run-1'));
+  assert.equal(r2.trackedSubagents.find(s=>s.id==='sub-cancel').settled,true);
+
+  // Sibling finishes and wakes run-2
+  const siblingDone={
+    ...cancelWithSibling,
+    runs:[
+      ...cancelWithSibling.runs,
+      {id:'run-2',threadId:target,ordinal:2,status:'completed',startedAt:'2026-11-18T10:02:00Z',completedAt:'2026-11-18T10:03:00Z'},
+    ],
+    messages:[
+      ...cancelWithSibling.messages,
+      {threadId:target,runId:'run-2',role:'assistant',text:'兄弟完成后最终答复',streaming:false,sequence:2},
+    ],
+    subagents:[
+      cancelWithSibling.subagents[0],
+      {id:'sub-alive',runId:'run-1',origin:'app_owned',status:'completed',completedAt:'2026-11-18T10:01:50Z',
+        completionDelivery:{state:'acknowledged',observedByRunId:'run-2'}},
+    ],
+    notifications:[{runId:'run-2',kind:'delegated_task',taskIds:['sub-alive']}],
+  };
+  assert.equal(applyT3Projection(r2,siblingDone).status,'unconfirmed');
+  assert.equal(applyT3Projection(r2,siblingDone).status,'completed');
+  assert.equal(r2.resolvedRunId,'run-2');
+  assert.equal(r2.answer,'兄弟完成后最终答复');
+});
+
+test('a known wake without state evidence cannot settle on the parent reply or fail the chain',()=>{
+  for (const pending of [false,true]) {
+    const record={...baseRecord(),turnId:'run-1',trackedRunIds:['run-1','run-wake'],
+      ...(pending ? {delegationPendingRunIds:['run-1']} : {})};
+    const data={...projection(),subagents:[{id:'sub-1',runId:'run-1',origin:'app_owned',status:'completed',
+      completedAt:'2026-11-18T10:01:00Z',completionDelivery:{state:'acknowledged',observedByRunId:'run-wake'}}]};
+    for(let i=0;i<2;i++) {
+      applyT3Projection(record,data);
+      assert.equal(record.status,'unconfirmed');
+      assert.equal(record.observationState,'awaiting_delegated');
+      assert.equal(record.answer,undefined);
+      assert.ok(record.trackedRunIds.includes('run-wake'));
+    }
+    data.runs.push({id:'run-wake',threadId:target,status:'completed',ordinal:2,completedAt:'2026-11-18T10:02:00Z'});
+    data.messages.push({threadId:target,runId:'run-wake',role:'assistant',text:'wake final',streaming:false});
+    applyT3Projection(record,data);applyT3Projection(record,data);
+    assert.equal(record.status,'completed');assert.equal(record.answer,'wake final');
+  }
+});
+
+test('multi-hop async subagent chain tracks across runs and resets stability counter across runIds',()=>{
+  const r=baseRecord();
+  // Step 1: parent run still running without delegatedCompletion, sub-1 running
+  applyT3Projection(r,{
+    thread:{id:target},
+    runs:[{id:'run-1',threadId:target,ordinal:1,status:'running',startedAt:'2026-11-18T10:00:00Z',completedAt:null}],
+    messages:[{threadId:target,runId:'run-1',role:'user',text:'unique-marker',sequence:0}],
+    subagents:[{id:'sub-1',runId:'run-1',origin:'app_owned',status:'running'}],
+  });
+  assert.equal(r.status,'running');
+  assert.equal(r.delegationPendingRunIds,undefined);
+
+  // Step 2: parent run completes while sub-1 still running -> holds & marks run-1 pending
+  applyT3Projection(r,{
+    thread:{id:target},
+    runs:[{id:'run-1',threadId:target,ordinal:1,status:'completed',startedAt:'2026-11-18T10:00:00Z',completedAt:'2026-11-18T10:01:00Z'}],
+    messages:[
+      {threadId:target,runId:'run-1',role:'user',text:'unique-marker',sequence:0},
+      {threadId:target,runId:'run-1',role:'assistant',text:'正在后台调研',streaming:false,sequence:1},
+    ],
+    subagents:[{id:'sub-1',runId:'run-1',origin:'app_owned',status:'running'}],
+  });
+  assert.equal(r.status,'running');
+  assert.equal(r.observationState,'awaiting_delegated');
+  assert.deepEqual(r.delegationPendingRunIds,['run-1']);
+
+  // Step 3: sub-1 wakes run-2 which spawns sub-2 and completes while sub-2 holds
+  applyT3Projection(r,{
+    thread:{id:target},
+    runs:[
+      {id:'run-1',threadId:target,ordinal:1,status:'completed',startedAt:'2026-11-18T10:00:00Z',completedAt:'2026-11-18T10:01:00Z'},
+      {id:'run-2',threadId:target,ordinal:2,status:'completed',startedAt:'2026-11-18T10:02:00Z',completedAt:'2026-11-18T10:03:00Z'},
+    ],
+    messages:[
+      {threadId:target,runId:'run-1',role:'user',text:'unique-marker',sequence:0},
+      {threadId:target,runId:'run-2',role:'assistant',text:'继续二跳检查',streaming:false,sequence:2},
+    ],
+    subagents:[
+      {id:'sub-1',runId:'run-1',origin:'app_owned',status:'completed',completedAt:'2026-11-18T10:01:50Z',completionDelivery:{state:'acknowledged',observedByRunId:'run-2'}},
+      {id:'sub-2',runId:'run-2',origin:'app_owned',status:'completed',completedAt:'2026-11-18T10:03:20Z',completionDelivery:{state:'pending'}},
+    ],
+    notifications:[{runId:'run-2',kind:'delegated_task',taskIds:['sub-1']}],
+  });
+  assert.equal(r.status,'running');
+  assert.equal(r.observationState,'awaiting_delegated');
+  assert.ok(r.delegationPendingRunIds.includes('run-2'));
+
+  // Step 4: sub-2 wakes run-3 -> completes after two observations for run-3
+  const finalProj={
+    thread:{id:target},
+    runs:[
+      {id:'run-1',threadId:target,ordinal:1,status:'completed',startedAt:'2026-11-18T10:00:00Z',completedAt:'2026-11-18T10:01:00Z'},
+      {id:'run-2',threadId:target,ordinal:2,status:'completed',startedAt:'2026-11-18T10:02:00Z',completedAt:'2026-11-18T10:03:00Z'},
+      {id:'run-3',threadId:target,ordinal:3,status:'completed',startedAt:'2026-11-18T10:04:00Z',completedAt:'2026-11-18T10:05:00Z'},
+    ],
+    messages:[
+      {threadId:target,runId:'run-1',role:'user',text:'unique-marker',sequence:0},
+      {threadId:target,runId:'run-3',role:'assistant',text:'多跳最终结论',streaming:false,sequence:3},
+    ],
+    subagents:[
+      {id:'sub-1',runId:'run-1',origin:'app_owned',status:'completed',completionDelivery:{state:'acknowledged',observedByRunId:'run-2'}},
+      {id:'sub-2',runId:'run-2',origin:'app_owned',status:'completed',completionDelivery:{state:'acknowledged',observedByRunId:'run-3'}},
+    ],
+    wakeMessages:[{runId:'run-3',parentRunId:'run-2',generation:2,taskIds:['sub-2']}],
+  };
+  // Pre-seed observedFinalAnswer with same text from a different runId -> must reset count to 1
+  r.observedFinalRunId='run-2';
+  r.observedFinalAnswer='多跳最终结论';
+  r.observedFinalAnswerCount=1;
+  assert.equal(applyT3Projection(r,finalProj).status,'unconfirmed');
+  assert.equal(r.observedFinalRunId,'run-3');
+  assert.equal(applyT3Projection(r,finalProj).status,'completed');
+  assert.equal(r.resolvedRunId,'run-3');
+  assert.equal(r.answer,'多跳最终结论');
+});
+
+test('concurrent interleaved requests on the same thread stay isolated across delegated wakes',()=>{
+  const sharedProjection={
+    thread:{id:target},
+    runs:[
+      {id:'run-a1',threadId:target,ordinal:1,status:'completed',startedAt:'2026-11-18T10:00:00Z',completedAt:'2026-11-18T10:01:00Z'},
+      {id:'run-b1',threadId:target,ordinal:2,status:'completed',startedAt:'2026-11-18T10:01:10Z',completedAt:'2026-11-18T10:02:00Z'},
+      {id:'run-a2',threadId:target,ordinal:3,status:'completed',startedAt:'2026-11-18T10:03:00Z',completedAt:'2026-11-18T10:04:00Z'},
+      {id:'run-b2',threadId:target,ordinal:4,status:'completed',startedAt:'2026-11-18T10:05:00Z',completedAt:'2026-11-18T10:06:00Z'},
+    ],
+    messages:[
+      {threadId:target,runId:'run-a1',role:'user',text:'marker-a',sequence:0},
+      {threadId:target,runId:'run-a1',role:'assistant',text:'A 过渡语',streaming:false,sequence:1},
+      {threadId:target,runId:'run-b1',role:'user',text:'marker-b',sequence:2},
+      {threadId:target,runId:'run-b1',role:'assistant',text:'B 过渡语',streaming:false,sequence:3},
+      {threadId:target,runId:'run-a2',role:'assistant',text:'A 最终答复',streaming:false,sequence:4},
+      {threadId:target,runId:'run-b2',role:'assistant',text:'B 最终答复',streaming:false,sequence:5},
+    ],
+    subagents:[
+      {id:'sub-a',runId:'run-a1',origin:'app_owned',status:'completed',completionDelivery:{state:'acknowledged',observedByRunId:'run-a2'}},
+      {id:'sub-b',runId:'run-b1',origin:'app_owned',status:'completed',completionDelivery:{state:'acknowledged',observedByRunId:'run-b2'}},
+    ],
+    notifications:[
+      {runId:'run-a2',kind:'delegated_task',taskIds:['sub-a']},
+      {runId:'run-b2',kind:'delegated_task',taskIds:['sub-b']},
+    ],
+  };
+  const reqA={...baseRecord(),wireMessage:'marker-a',turnId:'run-a1'};
+  const reqB={...baseRecord(),wireMessage:'marker-b',turnId:'run-b1'};
+  applyT3Projection(reqA,sharedProjection);
+  applyT3Projection(reqA,sharedProjection);
+  applyT3Projection(reqB,sharedProjection);
+  applyT3Projection(reqB,sharedProjection);
+  assert.equal(reqA.status,'completed');assert.equal(reqA.answer,'A 最终答复');assert.deepEqual(reqA.trackedRunIds,['run-a1','run-a2']);
+  assert.equal(reqB.status,'completed');assert.equal(reqB.answer,'B 最终答复');assert.deepEqual(reqB.trackedRunIds,['run-b1','run-b2']);
+});
+
+test('aborted delegated work without wake (stopped, archived, or dropped) fails cleanly without delivering transitional reply',()=>{
+  const stoppedRec={...baseRecord(),turnId:'run-1',delegationPendingRunIds:['run-1'],trackedSubagents:[{id:'sub-1',runId:'run-1',settled:false}]};
+  applyT3Projection(stoppedRec,{
+    thread:{id:target},
+    runs:[{id:'run-1',threadId:target,ordinal:1,status:'completed',startedAt:'2026-11-18T10:00:00Z',completedAt:'2026-11-18T10:01:00Z',delegatedCompletion:{disposition:'stopped'}}],
+    messages:[{threadId:target,runId:'run-1',role:'assistant',text:'过渡语',streaming:false,sequence:1}],
+    subagents:[{id:'sub-1',runId:'run-1',origin:'app_owned',status:'cancelled',result:{error:'child cancelled by stop'},completionDelivery:{state:'disposed'}}],
+  });
+  assert.equal(stoppedRec.status,'interrupted');
+  assert.equal(stoppedRec.error.code,'DELEGATED_WORK_STOPPED');
+  assert.equal(stoppedRec.failureReason.category,'delegated_stopped');
+  assert.equal(stoppedRec.failureReason.detail,'child cancelled by stop');
+  assert.equal(stoppedRec.answer,undefined);
+
+  const archivedRec={...baseRecord(),turnId:'run-1',trackedSubagents:[{id:'sub-1',runId:'run-1',settled:false}]};
+  applyT3Projection(archivedRec,{
+    thread:{id:target,archivedAt:'2026-11-18T10:05:00Z'},
+    runs:[{id:'run-1',threadId:target,ordinal:1,status:'completed',startedAt:'2026-11-18T10:00:00Z',completedAt:'2026-11-18T10:01:00Z'}],
+    messages:[{threadId:target,runId:'run-1',role:'assistant',text:'过渡语',streaming:false,sequence:1}],
+    subagents:[{id:'sub-1',runId:'run-1',origin:'app_owned',status:'running'}],
+  });
+  assert.equal(archivedRec.status,'failed');
+  assert.equal(archivedRec.error.code,'DELEGATED_WORK_DISPOSED');
+  assert.equal(archivedRec.failureReason.category,'delegated_disposed');
+
+  // Dropped unknown subagent that was not previously settled -> delegated_disposed
+  const droppedRec={...baseRecord(),turnId:'run-1',delegationPendingRunIds:['run-1'],trackedSubagents:[{id:'sub-gone',runId:'run-1',settled:false}]};
+  applyT3Projection(droppedRec,{
+    thread:{id:target},
+    runs:[{id:'run-1',threadId:target,ordinal:1,status:'completed',startedAt:'2026-11-18T10:00:00Z',completedAt:'2026-11-18T10:01:00Z'}],
+    messages:[{threadId:target,runId:'run-1',role:'assistant',text:'过渡语',streaming:false,sequence:1}],
+    subagents:[],
+  });
+  assert.equal(droppedRec.status,'failed');
+  assert.equal(droppedRec.error.code,'DELEGATED_WORK_DISPOSED');
+  assert.equal(droppedRec.answer,undefined);
+});
+
+test('extracts structured T3 failure reasons and sanitizes credentials, IDs, stacks and length',()=>{
+  assert.equal(extractSubagentResultText('plain error'),'plain error');
+  assert.equal(extractSubagentResultText({message:'nested msg'}),'nested msg');
+  assert.equal(extractSubagentResultText({nested:{}}),null);
+
+  const sanitized=sanitizeFailureDetail(
+    'Error: upstream fail fs-0123456789abcdef0123456789abcdef om_msg123 Bearer tok_abc sk-1234567890abcdef api_key=secret_val\n    at run (/app/index.js:10:2)'
+  );
+  assert.ok(!sanitized.includes('fs-0123456789'));
+  assert.ok(!sanitized.includes('om_msg123'));
+  assert.ok(!sanitized.includes('tok_abc'));
+  assert.ok(!sanitized.includes('sk-1234567890'));
+  assert.ok(!sanitized.includes('secret_val'));
+  assert.ok(!sanitized.includes('/app/index.js'));
+  assert.ok(sanitized.includes('[redacted]'));
+
+  const longText='x'.repeat(240);
+  const truncated=sanitizeFailureDetail(longText,160);
+  assert.equal(truncated.length,160);
+  assert.ok(truncated.endsWith('…'));
+
+  const usageLimitRec=baseRecord();
+  applyT3Projection(usageLimitRec,{
+    thread:{id:target},
+    runs:[{id:'run-1',threadId:target,status:'failed',completedAt:'2026-11-18T10:00:00Z'}],
+    messages:[{threadId:target,runId:'run-1',role:'user',text:'unique-marker'}],
+    errors:[{runId:'run-1',status:'failed',failureClass:'usage_limit',message:'quota exceeded',resetAt:'2026-11-18T12:30:00Z',sequence:1}],
+  });
+  assert.equal(usageLimitRec.status,'failed');
+  assert.deepEqual(usageLimitRec.failureReason,{category:'usage_limit',detail:'quota exceeded',resetAt:'2026-11-18T12:30:00Z'});
+
+  const interruptedRec=baseRecord();
+  applyT3Projection(interruptedRec,{
+    thread:{id:target},
+    runs:[{id:'run-1',threadId:target,status:'interrupted',completedAt:'2026-11-18T10:00:00Z'}],
+    messages:[{threadId:target,runId:'run-1',role:'user',text:'unique-marker'}],
+    interrupts:[{runId:'run-1',status:'interrupted',message:'user clicked stop',sequence:2}],
+  });
+  assert.equal(interruptedRec.status,'interrupted');
+  assert.deepEqual(interruptedRec.failureReason,{category:'interrupted',detail:'user clicked stop',resetAt:null});
+});
+
+test('CLI snapshot fallback refuses terminal settlement under delegation context and preserves active status',()=>{
+  const completedSnap={
+    thread:{threadId:target,latestRunId:'run-1',activeRunId:null,status:'completed'},
+    messages:[
+      {role:'user',text:'unique-marker',runId:'run-1'},
+      {role:'assistant',text:'过渡语',runId:'run-1'},
+    ],
+  };
+  for(const extra of [
+    {delegationPendingRunIds:['run-1']},
+    {trackedRunIds:['run-1','run-2']},
+    {trackedSubagents:[{id:'sub-1',runId:'run-1',settled:false}]},
+  ]) {
+    const rec={...baseRecord(),turnId:'run-1',status:'running',...extra};
+    applyT3Snapshot(rec,completedSnap);
+    applyT3Snapshot(rec,completedSnap);
+    assert.equal(rec.status,'running');
+    assert.equal(rec.answer,undefined);
+  }
+  const withBgTasks={...baseRecord(),turnId:'run-1',status:'running'};
+  applyT3Snapshot(withBgTasks,{...completedSnap,pendingBackgroundTasks:[{id:'sub-1'}]});
+  assert.equal(withBgTasks.status,'running');
+  assert.equal(withBgTasks.answer,undefined);
+
+  // Single-turn CLI failure records base failureReason
+  const cliFail={...baseRecord(),turnId:'run-1',status:'running'};
+  applyT3Snapshot(cliFail,{
+    thread:{threadId:target,latestRunId:'run-1',activeRunId:null,status:'cancelled'},
+    messages:[{role:'user',text:'unique-marker',runId:'run-1'}],
+  });
+  assert.equal(cliFail.status,'interrupted');
+  assert.deepEqual(cliFail.failureReason,{category:'cancelled',detail:null,resetAt:null});
 });

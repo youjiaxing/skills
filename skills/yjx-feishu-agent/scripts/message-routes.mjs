@@ -1,5 +1,6 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { atomicJson } from './atomic-json.mjs';
 import path from 'node:path';
 import { lockThread } from './state.mjs';
 import { validateThreadId } from './codex.mjs';
@@ -24,10 +25,7 @@ export async function withRoutes({stateDir, appId, chatId}, action) {
     if (data.version !== 1 || data.chatId !== chatId || !data.messages ||
         typeof data.messages !== 'object' || Array.isArray(data.messages)) throw new Error('Invalid message routing journal');
     const save = async () => {
-      await mkdir(path.dirname(file), {recursive:true,mode:0o700});
-      const temporary = `${file}.${randomUUID()}.tmp`;
-      await writeFile(temporary, JSON.stringify(data,null,2), {mode:0o600,flush:true});
-      await rename(temporary,file);
+      await atomicJson(file, data, { space: 2 });
     };
     return await action(data,save);
   } finally { await release(); }

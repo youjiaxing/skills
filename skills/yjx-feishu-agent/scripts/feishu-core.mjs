@@ -1,5 +1,6 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, open, readFile, rename, readdir } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, readdir } from 'node:fs/promises';
+import { atomicJson } from './atomic-json.mjs';
 import path from 'node:path';
 import { validateThreadId } from './codex.mjs';
 import { sendAgent, validateAgentTargets } from './agent-targets.mjs';
@@ -10,10 +11,81 @@ import { requestT3Status } from './t3.mjs';
 
 export const digest = (text) => createHash('sha256').update(text).digest('hex');
 
+const FAILURE_CATEGORY_LABELS = {
+  delegated_stopped: '后台子任务已停止',
+  delegated_disposed: '后台子任务已取消或失效',
+  interrupted: '任务被手动中断',
+  cancelled: '任务在排队时被取消',
+  usage_limit: '触发额度或频率限制',
+  provider_error: '模型服务出错',
+  transport_error: '网络或连接中断',
+  permission_error: '权限或鉴权受限',
+  validation_error: '请求参数校验失败',
+  failed: '执行出错',
+};
+
+const LOCAL_ERROR_LABELS = {
+  TARGET_ARCHIVED: '目标会话已归档',
+  TARGET_UNKNOWN: '目标会话不可用',
+};
+
+const SYNONYMOUS_DETAILS = {
+  delegated_stopped: new Set(['delegated_stopped', 'delegated work stopped', 'stopped']),
+  delegated_disposed: new Set(['delegated_disposed', 'delegated work disposed', 'disposed', 'cancelled', 'canceled']),
+  interrupted: new Set(['interrupted', 'turn interrupted', 'run interrupted']),
+  cancelled: new Set(['cancelled', 'canceled', 'turn cancelled', 'run cancelled', 'turn canceled', 'run canceled']),
+  usage_limit: new Set(['usage_limit', 'usage limit']),
+  provider_error: new Set(['provider_error', 'provider error']),
+  transport_error: new Set(['transport_error', 'transport error']),
+  permission_error: new Set(['permission_error', 'permission error']),
+  validation_error: new Set(['validation_error', 'validation error']),
+  failed: new Set(['failed', 'turn failed', 'run failed', 'error']),
+};
+
+function formatResetAt(resetAt, nowMs = Date.now()) {
+  if (typeof resetAt !== 'string') return null;
+  const ts = Date.parse(resetAt);
+  if (!Number.isFinite(ts)) return null;
+  const target = new Date(ts);
+  const current = new Date(nowMs);
+  const pad = value => String(value).padStart(2, '0');
+  const hhmm = `${pad(target.getHours())}:${pad(target.getMinutes())}`;
+  const sameDay =
+    target.getFullYear() === current.getFullYear() &&
+    target.getMonth() === current.getMonth() &&
+    target.getDate() === current.getDate();
+  return sameDay ? hhmm : `${pad(target.getMonth() + 1)}-${pad(target.getDate())} ${hhmm}`;
+}
+
+function isRedundantDetail(category, label, detail) {
+  const norm = value => value.trim().toLowerCase().replace(/[。.!！]+$/g, '');
+  const normalized = norm(detail);
+  if (!normalized) return true;
+  if (normalized === norm(label)) return true;
+  if (category && SYNONYMOUS_DETAILS[category]?.has(normalized)) return true;
+  return false;
+}
+
 export function resultText(result, _requestId) {
   if (result.status === 'completed') return result.answer;
   if (['failed', 'interrupted', 'blocked'].includes(result.status) || result.submitted === false) {
-    return '这次没答上。';
+    const reason = result.failureReason && typeof result.failureReason === 'object' ? result.failureReason : null;
+    const category = typeof reason?.category === 'string' && FAILURE_CATEGORY_LABELS[reason.category]
+      ? reason.category : null;
+    const label = category
+      ? FAILURE_CATEGORY_LABELS[category]
+      : (typeof result.error?.code === 'string' ? LOCAL_ERROR_LABELS[result.error.code] ?? null : null);
+    if (!label) return '这次没答上。';
+    let text = `这次没答上：${label}`;
+    if (category === 'usage_limit') {
+      const formatted = formatResetAt(reason?.resetAt);
+      if (formatted) text += `，预计 ${formatted} 恢复`;
+    }
+    const detail = typeof reason?.detail === 'string' ? reason.detail.trim() : '';
+    if (detail && !isRedundantDetail(category, label, detail)) {
+      text += `（${detail}）`;
+    }
+    return `${text}。`;
   }
   if (result.status === 'waiting') return '还在等补充信息或授权，有结果会再回。可以继续发新消息。';
   return '还在处理，有结果会再回。可以继续发新消息。';
@@ -80,11 +152,7 @@ export function withPrefix(text,prefix) {
 }
 
 export async function writeJournal(file, record) {
-  const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
-  const handle = await open(temporary, 'w', 0o600);
-  try { await handle.writeFile(JSON.stringify(record, null, 2)); await handle.sync(); }
-  finally { await handle.close(); }
-  await rename(temporary, file);
+  await atomicJson(file, record, { space: 2, createDirectory: false });
 }
 
 export function applyBindingsSnapshot(config, next) {
@@ -178,7 +246,7 @@ export function createReceiver({ appId, botId, config, stateDir, reply, send = s
       if (result.waitTimedOut) record.waitTimedOut=true;
       if (typeof result.interruptRequested==='boolean') record.interruptRequested=result.interruptRequested;
       if (['TARGET_ARCHIVED','TARGET_UNAVAILABLE','TARGET_UNKNOWN','HOST_INTERACTION_REQUIRED',
-        'COMPLETION_UNCONFIRMED','NOT_SUBMITTED','CODEX_NOT_FOUND','TURN_FAILED','TURN_INTERRUPTED','NO_FINAL_REPLY'].includes(result.error?.code)) record.codexCode=result.error.code;
+        'COMPLETION_UNCONFIRMED','NOT_SUBMITTED','CODEX_NOT_FOUND','TURN_FAILED','TURN_INTERRUPTED','NO_FINAL_REPLY','DELEGATED_WORK_STOPPED','DELEGATED_WORK_DISPOSED'].includes(result.error?.code)) record.codexCode=result.error.code;
       // Never present unconfirmed/blocked turns as successfully completed.
       const baseAnswer = record.routeError ?? resultText(result, record.requestId);
       if (typeof baseAnswer !== 'string' || !baseAnswer.length) throw new Error('No final answer');

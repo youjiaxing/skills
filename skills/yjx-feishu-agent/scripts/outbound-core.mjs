@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { mkdir, open, readFile, rename } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
+import { atomicJson } from './atomic-json.mjs';
 import path from 'node:path';
 import { lockThread, validateRequestId } from './state.mjs';
 import { validateThreadId } from './codex.mjs';
@@ -12,12 +13,7 @@ const canonical = value => JSON.stringify(value, (_, v) => v && typeof v === 'ob
   ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v);
 async function json(file) { return JSON.parse(await readFile(file, 'utf8')); }
 async function save(file, value) {
-  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  const temp = `${file}.${process.pid}.tmp`;
-  const handle = await open(temp, 'w', 0o600);
-  try { await handle.writeFile(JSON.stringify(value, null, 2)); await handle.sync(); }
-  finally { await handle.close(); }
-  await rename(temp, file);
+  await atomicJson(file, value, { space: 2 });
 }
 
 // Feishu card 2.0 keeps elements under "body"; card 1.0 keeps them at the root.

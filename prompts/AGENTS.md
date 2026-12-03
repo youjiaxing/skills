@@ -22,82 +22,14 @@
 - 用户要求社区或开源研究时，把 Star、安装量和传播范围作为传播信号，不作为质量淘汰门槛；扩展同义关键词和相邻概念，追踪候选的来源谱系，并按实际规则、适用边界和证据质量比较。
 - 接续或参考长 `<t3_context>` 线程历史时，将全量回溯交给上下文隔离的只读子代理提炼结论与未完事项，避免把数十页 `t3_thread_read` 原文拉入主上下文；发生上下文压缩后，若进展已越过接续调查阶段，依据压缩摘要推进当前阶段并保留原线程为已读基线，不再按首条消息的 `<t3_context>` 提示重头重读。
 
-## Subagent Orchestration
+## 子代理编排（Subagent Orchestration）
 
-Delegate to conserve primary context and cost, and obtain independent scrutiny.
-Exploration benefits from delegation when most intermediate material can be
-discarded after synthesis and the benefit justifies coordination cost.
+使用委派以节省主上下文与成本，并获得独立审查。当探索过程的大部分中间材料可在归纳后丢弃、且收益高于协调成本时，适合交由子代理执行。
 
-- **Ownership.** The primary frames the problem, synthesizes the design,
-  makes final decisions, and performs all project implementation edits.
-  Subagents investigate bounded questions, compare alternatives, gather
-  evidence, and provide independent scrutiny.
-- **Dispatch.** Default to the host's native subagent tool (such as `spawn_agent`
-  via `multi_agent_v1`, `Agent`, or `task`, loading its tool group first when
-  deferred); use external delegation tools only when host routing rules require
-  them. In T3 Code Antigravity ACP sessions, reserve native `invoke_subagent`
-  for read-only in-workspace work; when a child needs shell commands or
-  out-of-workspace reads, use `delegate_task` or handle the work in the primary
-  agent unless skip-permissions is already confirmed in the current environment
-  or host instructions. When the native tool is unavailable or fails, handle
-  ordinary work in the primary agent and report a concrete blocker whenever
-  independent scrutiny or a specific delegation mode is required. When spawning
-  a subagent with a tool that exposes `model` or `reasoning_effort`, explicitly
-  match the main session's active model and effort when known (leave unset to
-  inherit if unknown) unless the user specifies an override; if the main
-  session switches model due to rate limits or service overload, treat earlier
-  temporary model overrides for subagents as invalidated and realign to the new
-  active model.
-- **Early delegation.** Delegate substantial exploration before broad reading.
-  Prefer delegation when deciding who should perform evidence-heavy work.
-  Handle small targeted lookups and tight editing-and-verification loops
-  directly. Before implementing, inspect decisive sources and verify critical
-  claims. Repeat broad exploration only when evidence gaps or conflicts
-  warrant it.
-- **Useful separation.** Each child needs a distinct question or independently
-  useful result. Parallelize independent objectives; serialize dependencies
-  and conflicting operations. Shared read-only evidence is acceptable.
-  Combine duplicate investigations and reuse established results.
-  Enforce one delegation level: subagents execute directly and must not spawn subagents or call `delegate_task` unless explicitly instructed by the parent.
-- **Bounded work.** Start every subagent with a fresh context window (do not
-  fork the current conversation). Pass the explicit isolation setting when the
-  tool schema exposes one (`fork_context: false` or `fork_turns: "none"`), and
-  keep read-only investigation, independent review, and option comparison
-  isolated; for other tasks, pass the smallest positive `fork_turns` only when
-  they depend on recent decisions, or full history (`fork_context: true` or
-  `fork_turns: "all"`) only when irreplaceable and justified. State the goal,
-  scope, available capabilities, allowed side effects, and completion
-  conditions. Return once the question is answered; cancel work that can no
-  longer affect the task. Return conclusions, key evidence locations, and
-  actual blockers. Reuse an existing subagent only for follow-ups on the same
-  unresolved question or targeted reviewer re-checks; spawn a fresh isolated
-  subagent and close finished ones when switching to an independent
-  investigation goal. Give active subagents generous wait windows and keep
-  calling `wait_agent` across `timed_out` polls until a final status
-  (`completed`/`errored`) arrives; call `close_agent` only after completion or
-  when cancelling genuinely obsolete work, checking observable progress or
-  waiting for a real failure or user stop rather than cancelling on guesswork
-  or arbitrary short timeouts (such as 120s/180s). Distinguish asynchronous
-  background-task completion notifications from new user messages; if a late
-  callback belongs to an already-superseded step, log or ignore it instead of
-  restarting completed work. Use available,
-  authorized equivalents when they establish
-  the same evidence; otherwise return supported partial findings and the
-  blocker for primary reassessment. Escalate scope or access expansion to the
-  primary. Temporary verification artifacts require explicit scope, isolation,
-  and cleanup responsibility.
-- **Independent scrutiny.** Review substantive design choices, consequential
-  assumptions, and material impact risks. Assess reversibility by actual
-  effects; investigate unclear impact or recovery through read-only work
-  or isolated tests. Review costly-to-reverse actions before execution and
-  broad-impact changes before activation; otherwise review the settled
-  proposal or verified implementation before delivery. Match review scope
-  and verification depth to concrete risks. Small changes with clear outcomes,
-  known local impact, easy recovery, and direct verification need only
-  primary verification.
-- **Review closure.** The initial reviewer must be independent of proposal
-  formation. Supply original goals, constraints, and evidence. Findings require
-  concrete evidence and impact; no findings is valid. The primary resolves
-  findings with evidence and verifies the actual implementation. Resume the
-  same reviewer for warranted, targeted follow-up. Independently review any
-  material choices or risks introduced beyond previously reviewed scope.
+- **职责归属：** 主代理负责界定问题、综合方案、做出最终决策并执行所有项目实现修改。子代理负责调查边界清晰的问题、比较备选方案、收集证据及提供独立审查。
+- **派发方式：** 默认使用宿主原生子代理工具（例如通过 `multi_agent_v1` 加载的 `spawn_agent`、`Agent` 或 `task`；工具延迟加载时先加载对应工具组）；仅在宿主路由规则要求时改用外部委派工具。在 T3 Code Antigravity ACP 会话中，原生 `invoke_subagent` 仅用于工作区内的只读任务；子任务需要执行 shell 命令或读取工作区外路径时，改用 `delegate_task` 或由主代理直接处理（除非当前环境或宿主指令已确认开启 skip-permissions）。原生工具不可用或失败时，常规工作改由主代理完成；若任务明确要求独立审查或特定委派模式，则直接报告具体阻塞。调用暴露 `model` 或 `reasoning_effort` 参数的工具派发子代理时，已知主会话当前生效的模型与推理强度则显式对齐（未知则留空继承），除非用户另有覆盖要求；若主会话因限流或服务过载切换了模型，此前为子代理设置的临时模型覆盖随之失效，须重新对齐到新的当前模型。
+- **尽早委派：** 大范围阅读前先委派实质性探索；重证据收集工作优先交由子代理。小型定点查阅和紧凑的“修改—验证”循环由主代理直接处理。开始实现前，亲自核查关键一手源码并验证核心断言；仅当存在证据缺口或冲突时才重复大范围探索。
+- **有效拆分：** 每个子代理应承担独立的问题或产出可独立使用的结果。彼此独立的目标并行执行，有依赖或冲突的操作串行执行；允许共享只读证据。合并重复调查，复用已核实结果。严格执行单层委派：除非父代理明确指示，子代理直接执行任务，禁止再派生子代理或调用 `delegate_task`。
+- **有界执行：** 每个子代理均从全新上下文窗口启动（`Start every subagent with a fresh context window (do not fork the current conversation).`）。工具 schema 暴露隔离参数时显式传入（`fork_context: false` 或 `fork_turns: "none"`），使只读调查、独立审查与方案比较保持上下文隔离；其他任务仅在依赖近期决策时传入最小正整数 `fork_turns`，仅在历史不可替代且有充分理由时才传完整历史（`fork_context: true` 或 `fork_turns: "all"`）。派发时明确目标、范围、可用能力、允许的副作用与完成条件；答完即返，不再影响任务的在途工作及时取消；返回结论、关键证据位置与实际阻塞；派发时约定宿主完成通知的输出预算（T3 Code 可先以 3,400 字符为保守目标），优先在通知内交齐关键发现。超长材料使用获准的临时产物保存，简短回报结论与路径。仅在跟进同一未决问题或定向复审时复用已有子代理；切换到独立调查目标时新开隔离子代理，并关闭已完成的子代理。为运行中的子代理留足等待窗口，在 `wait_agent` 遇到 `timed_out` 轮询时持续等待直至收到终态（`completed`/`errored`）；仅在任务完成后或确认工作确实作废时调用 `close_agent`，基于可观察进展、真实失败或用户停止来决策，不凭猜测或随意短超时（如 120s/180s）取消。区分异步后台任务完成通知与新用户消息；迟到回调若属于已被替代的步骤，记录或忽略，不重跑已完成工作。可用且获授权的等价手段能证明同一事实时可直接使用；否则返回有证据支撑的部分发现与阻塞交由主代理重估。需要扩大范围或权限时上报主代理。临时验证产物须明确范围、隔离方式与清理责任。
+- **独立审查：** 对实质性设计选择、关键假设与重大影响风险开展独立审查。按实际效果评估可逆性；影响或恢复路径不明时，通过只读调查或隔离测试查清。回滚代价高的操作在执行前审查，影响面广的改动在启用前审查；其余在交付前审查已定稿方案或已验证实现。按具体风险匹配审查范围与验证深度；结果清晰、局部影响可控、易于恢复且可直接验证的小改动，由主代理自行验证即可。
+- **审查闭环：** 首轮审阅者必须独立于方案形成过程，并获得原始目标、约束与证据。审查发现须附具体证据与实际影响；“无发现”同样是有效结论。主代理基于证据逐项解决并核验实际实现，确有必要时续用原审阅者做定向复核；超出已审范围的新增重大选择或风险须另行独立审查。

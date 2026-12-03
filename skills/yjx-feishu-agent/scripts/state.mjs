@@ -1,4 +1,5 @@
-import { mkdir, readFile, rename, rm, writeFile, open } from 'node:fs/promises';
+import { mkdir, readFile, rm, open } from 'node:fs/promises';
+import { atomicJson } from './atomic-json.mjs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -23,14 +24,8 @@ export async function readRecord(stateDir, requestId) {
 
 export async function saveRecord(stateDir, record) {
   const target = recordPath(stateDir, record.requestId);
-  const temporary = `${target}.${randomUUID()}.tmp`;
   record.updatedAt = new Date().toISOString();
-  try {
-    await writeFile(temporary, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
-    await rename(temporary, target);
-  } finally {
-    await rm(temporary, { force: true });
-  }
+  await atomicJson(target, record, { space: 2, trailingNewline: true, createDirectory: false });
 }
 
 // Atomic directory creation reserves the request ID before any external send.
@@ -84,11 +79,7 @@ export async function claimThreadRequest(stateDir, record) {
       throw new Error(`Previous request ${old.requestId} is unresolved; refresh its status before sending another request`);
     }
   }
-  const temporary = `${target}.${randomUUID()}.tmp`;
-  try {
-    await writeFile(temporary, JSON.stringify({ requestId: record.requestId }), { mode: 0o600 });
-    await rename(temporary, target);
-  } finally { await rm(temporary, { force: true }); }
+  await atomicJson(target, { requestId: record.requestId }, { createDirectory: false });
 }
 
 // No stale-lock stealing: a crashed sender may already have submitted its work.

@@ -1,9 +1,8 @@
-import { mkdir, readFile, rename, open, unlink, rmdir, lstat } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, unlink, rmdir, lstat } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { setTimeout as delay } from 'node:timers/promises';
 import { digest } from './feishu-core.mjs';
+export { atomicJson } from './atomic-json.mjs';
 
 export function receiverPaths(appId, home = os.homedir()) {
   const root = path.join(home, '.yjx-feishu-agent-receivers');
@@ -32,23 +31,6 @@ export async function readRuntimeSnapshot(file) {
     if (typeof value !== 'object' || Array.isArray(value)) return { value: null, state: 'unreadable' };
     return { value, state: 'readable' };
   } catch { return { value: null, state: 'unreadable' }; }
-}
-
-export async function atomicJson(file, value, { replace = rename, wait = delay } = {}) {
-  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`;
-  try {
-    const handle = await open(temporary, 'wx', 0o600);
-    try { await handle.writeFile(JSON.stringify(value)); await handle.sync(); }
-    finally { await handle.close(); }
-    for (let attempt = 0; ; attempt += 1) {
-      try { await replace(temporary, file); break; }
-      catch (error) {
-        if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || attempt >= 4) throw error;
-        await wait(50 * (attempt + 1));
-      }
-    }
-  } finally { await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; }); }
 }
 
 export async function receiverStatus(appId, { home, alive = processAlive } = {}) {

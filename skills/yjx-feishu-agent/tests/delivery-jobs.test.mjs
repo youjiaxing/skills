@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp, rm, readFile, mkdir} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {createReceiver, digest, writeJournal} from '../scripts/feishu-core.mjs';
+import {createReceiver, digest, resultText, writeJournal} from '../scripts/feishu-core.mjs';
 import {reserveRecord} from '../scripts/state.mjs';
 import {createDeliveryJobs} from '../scripts/delivery-jobs.mjs';
 import {createMessageRouter, withRoutes} from '../scripts/message-routes.mjs';
@@ -219,4 +219,64 @@ test('one submission timeout releases the same target for the next request and p
   assert.equal(calls,2);assert.ok(f.calls.some(call=>call.id==='om_timeout'));
   assert.ok(f.calls.some(call=>call.id==='om_next' && call.text==='next answer'));
   await receiver.stop();
+});
+
+test('resultText renders all structured failure categories, local codes, resetAt and suppresses redundant detail',()=>{
+  const cases=[
+    [{status:'interrupted',failureReason:{category:'delegated_stopped',detail:'manual stop',resetAt:null}},'这次没答上：后台子任务已停止（manual stop）。'],
+    [{status:'failed',failureReason:{category:'delegated_disposed',detail:null,resetAt:null}},'这次没答上：后台子任务已取消或失效。'],
+    [{status:'interrupted',failureReason:{category:'interrupted',detail:'interrupted',resetAt:null}},'这次没答上：任务被手动中断。'],
+    [{status:'interrupted',failureReason:{category:'cancelled',detail:'Run cancelled',resetAt:null}},'这次没答上：任务在排队时被取消。'],
+    [{status:'failed',failureReason:{category:'provider_error',detail:'HTTP 503',resetAt:null}},'这次没答上：模型服务出错（HTTP 503）。'],
+    [{status:'failed',failureReason:{category:'transport_error',detail:'ECONNRESET',resetAt:null}},'这次没答上：网络或连接中断（ECONNRESET）。'],
+    [{status:'failed',failureReason:{category:'permission_error',detail:'forbidden',resetAt:null}},'这次没答上：权限或鉴权受限（forbidden）。'],
+    [{status:'failed',failureReason:{category:'validation_error',detail:'bad schema',resetAt:null}},'这次没答上：请求参数校验失败（bad schema）。'],
+    [{status:'failed',failureReason:{category:'failed',detail:'执行出错',resetAt:null}},'这次没答上：执行出错。'],
+    [{status:'blocked',submitted:false,error:{code:'TARGET_ARCHIVED'}},'这次没答上：目标会话已归档。'],
+    [{status:'blocked',submitted:false,error:{code:'TARGET_UNKNOWN'}},'这次没答上：目标会话不可用。'],
+    [{status:'failed',submitted:true},'这次没答上。'],
+  ];
+  for(const [input,expected] of cases) assert.equal(resultText(input,'fs-req'),expected);
+
+  // usage_limit same-day HH:mm and cross-day MM-DD HH:mm and invalid resetAt
+  const sameDay=new Date();sameDay.setHours(23,59,0,0);
+  const sameDayText=resultText({status:'failed',failureReason:{category:'usage_limit',detail:'429',resetAt:sameDay.toISOString()}},'fs-req');
+  assert.equal(sameDayText,'这次没答上：触发额度或频率限制，预计 23:59 恢复（429）。');
+
+  const crossDay=new Date(Date.now()+48*3600*1000);crossDay.setHours(9,5,0,0);
+  const pad=n=>String(n).padStart(2,'0');
+  const expectedCross=`${pad(crossDay.getMonth()+1)}-${pad(crossDay.getDate())} 09:05`;
+  assert.equal(
+    resultText({status:'failed',failureReason:{category:'usage_limit',detail:null,resetAt:crossDay.toISOString()}},'fs-req'),
+    `这次没答上：触发额度或频率限制，预计 ${expectedCross} 恢复。`,
+  );
+  assert.equal(
+    resultText({status:'failed',failureReason:{category:'usage_limit',detail:null,resetAt:'not-a-date'}},'fs-req'),
+    '这次没答上：触发额度或频率限制。',
+  );
+});
+
+test('outcomeKey stays 3-segment compatible for pre-upgrade running journals and appends failure category on terminal failure',async t=>{
+  const f=await fixture(t,{
+    refresh:async()=>({agent:'t3',status:'failed',submitted:true,error:{code:'TURN_FAILED'},
+      failureReason:{category:'provider_error',detail:'upstream timeout',resetAt:null}}),
+  });
+  // Simulate pre-upgrade running journal with 3-segment outcomeKey and confirmed statusDelivery
+  const existing={...f.record,deliveryVersion:2,outcomeKey:'running::',feedbackRevision:1,
+    codexStatus:'running',codexSubmitted:true,awaitingResult:true,
+    statusDelivery:{key:`${f.record.requestId}:status:1`,state:'confirmed',attempts:1,text:'还在处理，有结果会再回。可以继续发新消息。'}};
+  await f.jobs.track(existing,{binding:{chatId:'oc_test'}},{agent:'t3',status:'running',submitted:true});
+  const afterRunning=await f.read();
+  assert.equal(afterRunning.outcomeKey,'running::');
+  assert.equal(afterRunning.feedbackRevision,1);
+  assert.equal(afterRunning.statusDelivery.state,'confirmed');
+
+  // Next observation transitions to terminal failure with category -> 4th segment triggers failure reply
+  f.advance(5000);f.jobs.tick();await f.jobs.drain();
+  const afterFail=await f.read();
+  assert.equal(afterFail.outcomeKey,'failed:TURN_FAILED::provider_error');
+  assert.equal(afterFail.failureCategory,'provider_error');
+  assert.equal(afterFail.statusDelivery.state,'confirmed');
+  assert.equal(f.calls.at(-1).text,'这次没答上：模型服务出错（upstream timeout）。');
+  await f.jobs.stop();
 });
