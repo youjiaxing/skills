@@ -703,11 +703,15 @@ export function cleanupTempEvidenceFile(targetPath) {
   return { cleaned: true, path: resolved };
 }
 
-const AGY_PROXY_COMPACTION_RE = /^\[agy-proxy\] 上下文已达到阈值并自动压缩[^\n]*(?:\n+|$)/;
+const AGY_PROXY_COMPACTION_RE =
+  /^(?:[ \t]*⚠[^\r\n]*\r?\n|[ \t]*\r?\n)*\[agy-proxy\] 上下文已达到阈值并自动压缩[^\r\n]*(?:\r?\n)*/;
+
+function isAgyProxyCompactionText(text) {
+  return typeof text === "string" && AGY_PROXY_COMPACTION_RE.test(text.trimStart());
+}
 
 function isAgyProxyCompaction(payload) {
-  const text = typeof payload?.text === "string" ? payload.text.trimStart() : "";
-  return AGY_PROXY_COMPACTION_RE.test(text);
+  return isAgyProxyCompactionText(payload?.text);
 }
 
 function stripAgyProxyCompactionPrefix(text) {
@@ -2570,7 +2574,7 @@ function summarizeChildEvidence(data, events, gaps, { isRoot = false } = {}) {
       if (cls.kind === "skill_injection") skills.push({ location: e.location, name: cls.name, path: cls.path });
       else if (cls.kind === "human") requirements.push({ location: e.location, itemId: e.itemId || null, preview: oneLine(cls.cleanText, 240), truncated: cls.cleanText.length > 240 });
     } else if (e.type === "assistant") {
-      const cleanText = AGY_PROXY_COMPACTION_RE.test(e.text.trimStart())
+      const cleanText = isAgyProxyCompactionText(e.text)
         ? stripAgyProxyCompactionPrefix(e.text)
         : e.text.trim();
       if (cleanText) {
