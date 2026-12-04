@@ -53,7 +53,10 @@ node <entry> config update --config "My Test Server" --revision <current-revisio
 node <entry> project sync --project <project>
 ```
 
-`project sync` 相当于对该项目执行“从磁盘全部重新加载”：保存打开的文档，刷新 `.idea` 并让 IDE 重新载入外部修改的配置存储。重新载入是异步的，执行后用 `config show` 核对实际状态。
+`project sync` 相当于对该项目执行“从磁盘全部重新加载”：保存打开的文档，刷新 `.idea` 并让 IDE 重新载入外部修改的配置存储。重新载入是异步的，受理成功不等于配置已在 IDE 内存中生效，核验方式须按配置类型区分：
+
+- **运行配置**（参数、EnvFile 等）：执行后用 `config show` 核对实际状态。
+- **模块与索引配置**（如 `.iml` 的 `excludeFolder`）：`config show` 只查运行配置，磁盘 XML 正确也不代表内存已载入，必须核验 IDE 内存中的模块排除列表与目标文件的排除状态（或在 IDE 项目结构中确认）。同机持续写入的生成产物目录（如测试数据根）可能触发 IDE 并行索引争用；多个已打开工作副本通过 Junction/软链指向同一产物目录时，需在各副本对应入口分别排除。当前固定入口 `goland-ops.mjs` 尚无模块排除查询命令；遇到此类核验时明确报告能力缺口，不把一次性自定义 Groovy 脚本当作本 Skill 的标准能力。
 
 patch 是私有 JSON 文件，避免将凭据写入 argv、Shell 历史或对话。字段缺省表示不修改；字符串空值清空对应字段，文件列表空数组清空，删除环境变量使用 removeEnvironment。
 
