@@ -3235,7 +3235,19 @@ async function main() {
     const sessionsRoot = path.join(opts.codexHome, "sessions");
     targetFiles = findSessionFiles(sessionsRoot, opts.sessionId);
     if (targetFiles.length === 0) {
-      console.error(`No rollout JSONL files found for session ID: ${opts.sessionId}`);
+      const checkedT3 = opts.t3Db && fs.existsSync(opts.t3Db) ? `T3 thread (in ${opts.t3Db}) or ` : "";
+      const envHints = [
+        process.env.T3CODE_THREAD_ID && process.env.T3CODE_THREAD_ID !== opts.sessionId
+          ? `T3CODE_THREAD_ID=${process.env.T3CODE_THREAD_ID}`
+          : null,
+        process.env.CODEX_THREAD_ID && process.env.CODEX_THREAD_ID !== opts.sessionId
+          ? `CODEX_THREAD_ID=${process.env.CODEX_THREAD_ID}`
+          : null,
+      ].filter(Boolean);
+      const hintSuffix = envHints.length
+        ? ` (current env: ${envHints.join(", ")}; omit --session-id to use the active session)`
+        : "";
+      console.error(`No ${checkedT3}rollout JSONL files found for session ID: ${opts.sessionId}${hintSuffix}`);
       process.exit(2);
     }
   }
