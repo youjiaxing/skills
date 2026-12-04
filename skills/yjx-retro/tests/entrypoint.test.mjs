@@ -939,3 +939,504 @@ test("extract-session-evidence detects agy-proxy compaction after leading warnin
   assert.equal(report.runStats[2].assistantMessageCount, 1);
   assert.equal(report.runStats[2].lastAssistantPreview, "收尾全部完成。");
 });
+
+test("extract-session-evidence filters pre-range idle subagents and collapses outside-range runs in incremental markdown", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "retro-inc-filter-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const dbPath = path.join(tmp, "statev2.sqlite");
+  const rootId = "thread-inc-root";
+  const oldIdleChild = "thread:subagent:old-idle";
+  const oldActiveChild = "thread:subagent:old-resumed";
+  const unknownTimeChild = "thread:subagent:unknown-time";
+  const inRangeChild = "thread:subagent:in-range";
+
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE orchestration_v2_projection_threads (
+      thread_id TEXT PRIMARY KEY,
+      title TEXT,
+      created_at TEXT,
+      updated_at TEXT,
+      deleted_at TEXT,
+      payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_runs (
+      run_id TEXT PRIMARY KEY,
+      thread_id TEXT,
+      ordinal INTEGER,
+      provider TEXT,
+      provider_instance_id TEXT,
+      provider_thread_id TEXT,
+      status TEXT,
+      requested_at TEXT,
+      completed_at TEXT,
+      payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_provider_threads (
+      provider_thread_id TEXT PRIMARY KEY,
+      thread_id TEXT,
+      provider_instance_id TEXT,
+      driver TEXT,
+      first_run_ordinal INTEGER,
+      last_run_ordinal INTEGER,
+      payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_turn_items (
+      turn_item_id TEXT PRIMARY KEY,
+      thread_id TEXT,
+      run_id TEXT,
+      provider_thread_id TEXT,
+      ordinal INTEGER,
+      type TEXT,
+      status TEXT,
+      updated_at TEXT,
+      payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_subagents (
+      subagent_id TEXT PRIMARY KEY,
+      thread_id TEXT,
+      run_id TEXT,
+      child_thread_id TEXT,
+      origin TEXT,
+      started_at TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_context_transfers (
+      context_transfer_id TEXT PRIMARY KEY,
+      source_thread_id TEXT,
+      target_thread_id TEXT,
+      target_run_id TEXT,
+      type TEXT,
+      status TEXT,
+      updated_at TEXT,
+      payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_messages (
+      message_id TEXT PRIMARY KEY,
+      thread_id TEXT,
+      run_id TEXT,
+      created_at TEXT,
+      updated_at TEXT,
+      payload_json TEXT
+    );
+  `);
+
+  db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?)").run(
+    rootId, "Incremental Filter Root", "2026-12-01T00:00:00Z", "2026-12-01T00:10:00Z", null,
+    JSON.stringify({ worktreePath: tmp })
+  );
+  db.prepare("INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+    "pt-root", rootId, "codex", "codex", 1, 4, JSON.stringify({})
+  );
+  for (const [ord, reqAt, doneAt] of [
+    [1, "2026-12-01T00:00:00Z", "2026-12-01T00:01:00Z"],
+    [2, "2026-12-01T00:01:30Z", "2026-12-01T00:02:30Z"],
+    [3, "2026-12-01T00:03:00Z", "2026-12-01T00:04:00Z"],
+    [4, "2026-12-01T00:05:00Z", "2026-12-01T00:06:00Z"],
+  ]) {
+    db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+      `run-${ord}`, rootId, ord, "codex", "codex", "pt-root", "completed", reqAt, doneAt,
+      JSON.stringify({ model: "gpt-6.2-sol" })
+    );
+  }
+
+  // Runs 1-2 (before --since-ordinal 3000001): old idle subagent, old resumed subagent, unresolved pre-range dispatch
+  db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "ti-r1-u", rootId, "run-1", "pt-root", 1000001, "user_message", "completed", "2026-12-01T00:00:05Z",
+    JSON.stringify({ startedAt: "2026-12-01T00:00:05Z", text: "第一轮" })
+  );
+  db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "ti-r1-sa-idle", rootId, "run-1", "pt-root", 1000002, "subagent", "completed", "2026-12-01T00:00:10Z",
+    JSON.stringify({ startedAt: "2026-12-01T00:00:10Z", subagentId: "sa-old-idle", childThreadId: oldIdleChild })
+  );
+  db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "ti-r1-sa-resumed", rootId, "run-1", "pt-root", 1000003, "subagent", "completed", "2026-12-01T00:00:15Z",
+    JSON.stringify({ startedAt: "2026-12-01T00:00:15Z", subagentId: "sa-old-resumed", childThreadId: oldActiveChild })
+  );
+  db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "ti-r1-unresolved", rootId, "run-1", "pt-root", 1000004, "dynamic_tool", "failed", "2026-12-01T00:00:20Z",
+    JSON.stringify({ startedAt: "2026-12-01T00:00:18Z", completedAt: "2026-12-01T00:00:20Z", toolName: "t3-code.delegate_task", input: { task: "old fail" }, output: { error: "boom" } })
+  );
+  db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "ti-r2-u", rootId, "run-2", "pt-root", 2000001, "user_message", "completed", "2026-12-01T00:01:35Z",
+    JSON.stringify({ startedAt: "2026-12-01T00:01:35Z", text: "第二轮" })
+  );
+
+  // Run 3 (in range: sinceOrdinal=3000001, untilOrdinal=3000010): in-range subagent + in-range unresolved dispatch
+  db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "ti-r3-u", rootId, "run-3", "pt-root", 3000001, "user_message", "completed", "2026-12-01T00:03:05Z",
+    JSON.stringify({ startedAt: "2026-12-01T00:03:05Z", text: "第三轮" })
+  );
+  db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "ti-r3-sa", rootId, "run-3", "pt-root", 3000002, "subagent", "completed", "2026-12-01T00:03:10Z",
+    JSON.stringify({ startedAt: "2026-12-01T00:03:10Z", subagentId: "sa-in-range", childThreadId: inRangeChild })
+  );
+  db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "ti-r3-unresolved", rootId, "run-3", "pt-root", 3000003, "dynamic_tool", "failed", "2026-12-01T00:03:20Z",
+    JSON.stringify({ startedAt: "2026-12-01T00:03:18Z", completedAt: "2026-12-01T00:03:20Z", toolName: "t3-code.delegate_task", input: { task: "in-range fail" }, output: { error: "auth" } })
+  );
+  db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "ti-r3-a", rootId, "run-3", "pt-root", 3000004, "assistant_message", "completed", "2026-12-01T00:03:50Z",
+    JSON.stringify({ startedAt: "2026-12-01T00:03:50Z", text: "第三轮完成" })
+  );
+  // Run 4 (after untilOrdinal=3000010)
+  db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "ti-r4-u", rootId, "run-4", "pt-root", 4000001, "user_message", "completed", "2026-12-01T00:05:05Z",
+    JSON.stringify({ startedAt: "2026-12-01T00:05:05Z", text: "第四轮" })
+  );
+
+  // Child 1: old idle subagent (created & finished before Run 3) -> MUST be filtered out
+  db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?)").run(
+    oldIdleChild, "Old Idle", "2026-12-01T00:00:10Z", "2026-12-01T00:00:30Z", null,
+    JSON.stringify({ lineage: { parentThreadId: rootId, relationshipToParent: "subagent" } })
+  );
+  db.prepare("INSERT INTO orchestration_v2_projection_subagents VALUES (?, ?, ?, ?, ?, ?)").run(
+    "sa-old-idle", rootId, "run-1", oldIdleChild, "spawn_agent", "2026-12-01T00:00:10Z"
+  );
+  db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "ti-c-idle-1", oldIdleChild, "cr-idle", null, 1, "assistant_message", "completed", "2026-12-01T00:00:25Z",
+    JSON.stringify({ startedAt: "2026-12-01T00:00:25Z", text: "早早结束" })
+  );
+
+  // Child 2: old resumed subagent (created in Run 1, active again during Run 3) -> MUST be retained
+  db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?)").run(
+    oldActiveChild, "Old Resumed", "2026-12-01T00:00:15Z", "2026-12-01T00:03:30Z", null,
+    JSON.stringify({ lineage: { parentThreadId: rootId, relationshipToParent: "subagent" } })
+  );
+  db.prepare("INSERT INTO orchestration_v2_projection_subagents VALUES (?, ?, ?, ?, ?, ?)").run(
+    "sa-old-resumed", rootId, "run-1", oldActiveChild, "spawn_agent", "2026-12-01T00:00:15Z"
+  );
+  db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "ti-c-resumed-1", oldActiveChild, "cr-resumed", null, 1, "assistant_message", "completed", "2026-12-01T00:03:25Z",
+    JSON.stringify({ startedAt: "2026-12-01T00:03:25Z", text: "窗口内继续执行" })
+  );
+
+  // Child 3: structural edge with unknown timestamp -> MUST be conservatively retained
+  db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?)").run(
+    unknownTimeChild, "Unknown Time", null, null, null,
+    JSON.stringify({ lineage: { parentThreadId: rootId, relationshipToParent: "subagent" } })
+  );
+  db.prepare("INSERT INTO orchestration_v2_projection_subagents VALUES (?, ?, ?, ?, ?, ?)").run(
+    "sa-unknown-time", rootId, "run-1", unknownTimeChild, "spawn_agent", null
+  );
+
+  // Child 4: in-range subagent (created during Run 3) -> MUST be retained
+  db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?)").run(
+    inRangeChild, "In Range", "2026-12-01T00:03:10Z", "2026-12-01T00:03:40Z", null,
+    JSON.stringify({ lineage: { parentThreadId: rootId, relationshipToParent: "subagent" } })
+  );
+  db.prepare("INSERT INTO orchestration_v2_projection_subagents VALUES (?, ?, ?, ?, ?, ?)").run(
+    "sa-in-range", rootId, "run-3", inRangeChild, "spawn_agent", "2026-12-01T00:03:10Z"
+  );
+  db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "ti-c-inrange-1", inRangeChild, "cr-inrange", null, 1, "assistant_message", "completed", "2026-12-01T00:03:35Z",
+    JSON.stringify({ startedAt: "2026-12-01T00:03:35Z", text: "窗口内新建完成" })
+  );
+  db.close();
+
+  const scriptPath = path.join(scriptsDir, "extract-session-evidence.mjs");
+  const jsonOut = execFileSync(
+    process.execPath,
+    [
+      "--no-warnings", scriptPath,
+      "--t3-db", dbPath,
+      "--session-id", rootId,
+      "--since-ordinal", "3000001",
+      "--until-ordinal", "3000010",
+      "--until-time", "2026-12-01T00:04:00Z",
+      "--format", "json",
+    ],
+    { encoding: "utf8" }
+  );
+  const parsed = JSON.parse(jsonOut);
+  const childIds = parsed.subagentEvidence.children.map((c) => c.id).sort();
+  assert.deepEqual(childIds, [inRangeChild, oldActiveChild, unknownTimeChild].sort());
+  // Only the in-range unresolved dispatch gap should appear, not the pre-range Run 1 dispatch
+  const unresolvedGaps = parsed.subagentEvidence.gaps.filter((g) => g.reason.startsWith("dispatch-result-unresolved"));
+  assert.equal(unresolvedGaps.length, 1);
+  assert.match(unresolvedGaps[0].location, /pos=7$/);
+
+  const mdOut = execFileSync(
+    process.execPath,
+    [
+      "--no-warnings", scriptPath,
+      "--t3-db", dbPath,
+      "--session-id", rootId,
+      "--since-ordinal", "3000001",
+      "--until-ordinal", "3000010",
+      "--until-time", "2026-12-01T00:04:00Z",
+      "--format", "md",
+    ],
+    { encoding: "utf8" }
+  );
+  assert.match(mdOut, /## Runs \/ Providers \(1 in range \/ 4 total\)/);
+  assert.match(mdOut, /- Runs #1\.\.#2: 2 runs outside range/);
+  assert.match(mdOut, /- Run #3: `codex` \/ `[^`]+` \(completed, `run-3`\)/);
+  assert.match(mdOut, /- Run #4: 1 run outside range/);
+  assert.doesNotMatch(mdOut, /### t3:thread:subagent:old-idle/);
+  assert.match(mdOut, /### t3:thread:subagent:old-resumed/);
+  assert.match(mdOut, /### t3:thread:subagent:unknown-time/);
+  assert.match(mdOut, /### t3:thread:subagent:in-range/);
+});
+
+test("extract-session-evidence handles T3 in-window returns, same-ms/since-time boundaries, and compaction-only runs", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "retro-inc-edge-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const dbPath = path.join(tmp, "statev2.sqlite");
+  const rootId = "thread-edge-root";
+  const retChild = "thread:subagent:returned-in-window";
+  const postCutoffRetChild = "thread:subagent:returned-after-cutoff";
+  const sameMsChild = "thread:subagent:same-ms-old";
+  const preSinceTimeChild = "thread:subagent:pre-since-time";
+
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE orchestration_v2_projection_threads (
+      thread_id TEXT PRIMARY KEY,
+      title TEXT,
+      created_at TEXT,
+      updated_at TEXT,
+      deleted_at TEXT,
+      payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_runs (
+      run_id TEXT PRIMARY KEY,
+      thread_id TEXT,
+      ordinal INTEGER,
+      provider TEXT,
+      provider_instance_id TEXT,
+      provider_thread_id TEXT,
+      status TEXT,
+      requested_at TEXT,
+      completed_at TEXT,
+      payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_provider_threads (
+      provider_thread_id TEXT PRIMARY KEY,
+      thread_id TEXT,
+      provider_instance_id TEXT,
+      driver TEXT,
+      first_run_ordinal INTEGER,
+      last_run_ordinal INTEGER,
+      payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_turn_items (
+      turn_item_id TEXT PRIMARY KEY,
+      thread_id TEXT,
+      run_id TEXT,
+      provider_thread_id TEXT,
+      ordinal INTEGER,
+      type TEXT,
+      status TEXT,
+      updated_at TEXT,
+      payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_subagents (
+      subagent_id TEXT PRIMARY KEY,
+      thread_id TEXT,
+      run_id TEXT,
+      child_thread_id TEXT,
+      origin TEXT,
+      started_at TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_context_transfers (
+      context_transfer_id TEXT PRIMARY KEY,
+      source_thread_id TEXT,
+      target_thread_id TEXT,
+      target_run_id TEXT,
+      type TEXT,
+      status TEXT,
+      updated_at TEXT,
+      payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_messages (
+      message_id TEXT PRIMARY KEY,
+      thread_id TEXT,
+      run_id TEXT,
+      created_at TEXT,
+      updated_at TEXT,
+      payload_json TEXT
+    );
+  `);
+
+  db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?)").run(
+    rootId, "Edge Root", "2026-12-01T00:00:00Z", "2026-12-01T00:10:00Z", null,
+    JSON.stringify({ worktreePath: tmp })
+  );
+  db.prepare("INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+    "pt-edge", rootId, "codex", "codex", 1, 5, JSON.stringify({})
+  );
+  for (const [ord, reqAt, doneAt] of [
+    [1, "2026-12-01T00:00:00Z", "2026-12-01T00:01:00Z"],
+    [3, "2026-12-01T00:03:00Z", "2026-12-01T00:03:05Z"],
+    [5, "2026-12-01T00:03:10Z", "2026-12-01T00:04:00Z"],
+  ]) {
+    db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+      `run-${ord}`, rootId, ord, "codex", "codex", "pt-edge", "completed", reqAt, doneAt,
+      JSON.stringify({})
+    );
+  }
+
+  // Run 1:
+  // (a) subagent dispatched before window (child finished before window), parent item receives result IN window (00:03:15Z)
+  db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "ti-1", rootId, "run-1", "pt-edge", 1, "subagent", "completed", "2026-12-01T00:03:15Z",
+    JSON.stringify({ startedAt: "2026-12-01T00:00:10Z", completedAt: "2026-12-01T00:03:15Z", subagentId: "sa-ret", childThreadId: retChild })
+  );
+  // (b) unresolved delegate_task dispatched before window, fails/returns IN window (00:03:20Z)
+  db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "ti-2", rootId, "run-1", "pt-edge", 2, "dynamic_tool", "failed", "2026-12-01T00:03:20Z",
+    JSON.stringify({ startedAt: "2026-12-01T00:00:12Z", completedAt: "2026-12-01T00:03:20Z", toolName: "t3-code.delegate_task", input: { task: "cross" }, output: { error: "timeout" } })
+  );
+  // (c) subagent dispatched before window, parent item updated AFTER cutoff (00:05:00Z) -> must NOT be retained
+  db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "ti-3", rootId, "run-1", "pt-edge", 3, "subagent", "completed", "2026-12-01T00:05:00Z",
+    JSON.stringify({ startedAt: "2026-12-01T00:00:15Z", completedAt: "2026-12-01T00:05:00Z", subagentId: "sa-post", childThreadId: postCutoffRetChild })
+  );
+  // (d) subagent dispatched at EXACT SAME millisecond as Run 3 start (00:03:00.000Z), but ordinal 4 < sinceOrdinal 5
+  db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "ti-4", rootId, "run-1", "pt-edge", 4, "subagent", "completed", "2026-12-01T00:03:00.000Z",
+    JSON.stringify({ startedAt: "2026-12-01T00:03:00.000Z", completedAt: "2026-12-01T00:03:00.000Z", subagentId: "sa-same-ms", childThreadId: sameMsChild })
+  );
+
+  // Run 3: compaction-only run at ordinal 5 (same ms 00:03:00.000Z)
+  db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "ti-5", rootId, "run-3", "pt-edge", 5, "compaction", "completed", "2026-12-01T00:03:00.000Z",
+    JSON.stringify({ startedAt: "2026-12-01T00:03:00.000Z", driver: "codex", status: "completed" })
+  );
+
+  // Run 5: subagent with ordinal 6 >= sinceOrdinal 5, created at 00:03:02Z (used for explicit --since-time test), plus reply
+  db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "ti-6", rootId, "run-5", "pt-edge", 6, "subagent", "completed", "2026-12-01T00:03:02Z",
+    JSON.stringify({ startedAt: "2026-12-01T00:03:02Z", completedAt: "2026-12-01T00:03:02Z", subagentId: "sa-pre-since", childThreadId: preSinceTimeChild })
+  );
+  db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "ti-7", rootId, "run-5", "pt-edge", 7, "assistant_message", "completed", "2026-12-01T00:03:30Z",
+    JSON.stringify({ startedAt: "2026-12-01T00:03:30Z", text: "第五轮回复" })
+  );
+
+  // Children (all finished before 00:03:03Z with no later child events)
+  for (const [cid, sid, runId, startedAt, endAt] of [
+    [retChild, "sa-ret", "run-1", "2026-12-01T00:00:10Z", "2026-12-01T00:00:30Z"],
+    [postCutoffRetChild, "sa-post", "run-1", "2026-12-01T00:00:15Z", "2026-12-01T00:00:35Z"],
+    [sameMsChild, "sa-same-ms", "run-1", "2026-12-01T00:03:00.000Z", "2026-12-01T00:02:59.000Z"],
+    [preSinceTimeChild, "sa-pre-since", "run-5", "2026-12-01T00:03:02Z", "2026-12-01T00:03:02Z"],
+  ]) {
+    db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?)").run(
+      cid, cid, startedAt, endAt, null,
+      JSON.stringify({ lineage: { parentThreadId: rootId, relationshipToParent: "subagent" } })
+    );
+    db.prepare("INSERT INTO orchestration_v2_projection_subagents VALUES (?, ?, ?, ?, ?, ?)").run(
+      sid, rootId, runId, cid, "spawn_agent", startedAt
+    );
+    db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+      `ti-${sid}`, cid, `cr-${sid}`, null, 1, "assistant_message", "completed", endAt,
+      JSON.stringify({ startedAt: endAt, text: "done" })
+    );
+  }
+  db.close();
+
+  const scriptPath = path.join(scriptsDir, "extract-session-evidence.mjs");
+  // Case A: --since-ordinal 5 (Run 3 compaction + Run 5 reply), --until-time 00:04:00Z
+  const jsonA = JSON.parse(execFileSync(
+    process.execPath,
+    [
+      "--no-warnings", scriptPath,
+      "--t3-db", dbPath,
+      "--session-id", rootId,
+      "--since-ordinal", "5",
+      "--until-time", "2026-12-01T00:04:00Z",
+      "--format", "json",
+    ],
+    { encoding: "utf8" }
+  ));
+  const idsA = jsonA.subagentEvidence.children.map((c) => c.id).sort();
+  // retChild kept (parent item returned in window), preSinceTimeChild kept (ordinal 6 >= 5),
+  // sameMsChild excluded (ordinal 4 < 5 despite same-ms timestamp), postCutoffRetChild excluded (returned after cutoff)
+  assert.deepEqual(idsA, [preSinceTimeChild, retChild].sort());
+  const gapsA = jsonA.subagentEvidence.gaps.filter((g) => g.reason.startsWith("dispatch-result-unresolved"));
+  assert.equal(gapsA.length, 1);
+  assert.match(gapsA[0].location, /pos=1$/);
+
+  const mdA = execFileSync(
+    process.execPath,
+    [
+      "--no-warnings", scriptPath,
+      "--t3-db", dbPath,
+      "--session-id", rootId,
+      "--since-ordinal", "5",
+      "--until-time", "2026-12-01T00:04:00Z",
+      "--format", "md",
+    ],
+    { encoding: "utf8" }
+  );
+  assert.match(mdA, /## Runs \/ Providers \(2 in range \/ 3 total\)/);
+  assert.match(mdA, /- Run #1: 1 run outside range/);
+  assert.match(mdA, /- Run #3: `codex` \/ `[^`]+` \(completed, `run-3`\) \| compaction\/handoff only/);
+  assert.match(mdA, /- Run #5: `codex` \/ `[^`]+` \(completed, `run-5`\)/);
+
+  // Case B: explicit --since-time 00:03:10Z combined with --since-ordinal 5 must exclude preSinceTimeChild (created 00:03:02Z)
+  const jsonB = JSON.parse(execFileSync(
+    process.execPath,
+    [
+      "--no-warnings", scriptPath,
+      "--t3-db", dbPath,
+      "--session-id", rootId,
+      "--since-ordinal", "5",
+      "--since-time", "2026-12-01T00:03:10Z",
+      "--until-time", "2026-12-01T00:04:00Z",
+      "--format", "json",
+    ],
+    { encoding: "utf8" }
+  ));
+  const idsB = jsonB.subagentEvidence.children.map((c) => c.id).sort();
+  assert.deepEqual(idsB, [retChild]);
+});
+
+test("extract-session-evidence generates full JSON and Markdown reports for Codex rollout JSONL", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "retro-codex-jsonl-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const rolloutPath = path.join(tmp, "rollout-2026-12-01T00-00-00-codex-test-1.jsonl");
+  const lines = [
+    JSON.stringify({
+      timestamp: "2026-12-01T00:00:00Z",
+      type: "session_meta",
+      payload: { id: "codex-test-1", cwd: tmp },
+    }),
+    JSON.stringify({
+      timestamp: "2026-12-01T00:00:05Z",
+      type: "response_item",
+      payload: {
+        type: "message",
+        role: "user",
+        content: [{ type: "input_text", text: "检查一下测试是否通过" }],
+      },
+    }),
+    JSON.stringify({
+      timestamp: "2026-12-01T00:00:10Z",
+      type: "response_item",
+      payload: {
+        type: "message",
+        role: "assistant",
+        content: [{ type: "output_text", text: "全部测试已通过。" }],
+      },
+    }),
+  ];
+  fs.writeFileSync(rolloutPath, lines.join("\n") + "\n", "utf8");
+
+  const scriptPath = path.join(scriptsDir, "extract-session-evidence.mjs");
+  const jsonOut = JSON.parse(execFileSync(
+    process.execPath,
+    ["--no-warnings", scriptPath, "--file", rolloutPath, "--format", "json"],
+    { encoding: "utf8" }
+  ));
+  assert.equal(jsonOut.session.id, "codex-test-1");
+  assert.equal(jsonOut.humanInputs.length, 1);
+
+  const mdOut = execFileSync(
+    process.execPath,
+    ["--no-warnings", scriptPath, "--file", rolloutPath, "--format", "md"],
+    { encoding: "utf8" }
+  );
+  assert.match(mdOut, /# Session Evidence Report: codex-test-1/);
+  assert.match(mdOut, /检查一下测试是否通过/);
+});

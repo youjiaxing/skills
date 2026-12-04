@@ -1163,6 +1163,7 @@ export function analyzeT3Thread(dbPath, rawThreadId, opts = {}) {
     const relayMessages = [];
     const scheduledTriggers = [];
     const runStatsMap = new Map();
+    const inRangeRunIds = new Set();
     const contextSegments = [];
     let currentSegment = null;
     let pendingContextResetReason = null;
@@ -1226,6 +1227,9 @@ export function analyzeT3Thread(dbPath, rawThreadId, opts = {}) {
       if (ts) {
         if (!firstTs) firstTs = ts;
         lastTs = ts;
+      }
+      if (item.run_id && runById.has(item.run_id)) {
+        inRangeRunIds.add(item.run_id);
       }
 
       const agyProxyCompaction = item.type === "assistant_message" && isAgyProxyCompaction(payload);
@@ -1773,6 +1777,7 @@ export function analyzeT3Thread(dbPath, rawThreadId, opts = {}) {
         ],
       },
       contextSegments: finalizedSegments,
+      inRangeRunIds: [...inRangeRunIds],
       runStats: [...runStatsMap.values()]
         .sort((a, b) => a.runOrdinal - b.runOrdinal)
         .map((rs) => ({
@@ -2696,15 +2701,41 @@ export async function collectSubagentEvidence(opts) {
     if (lower !== null && upper !== null && lower >= upper) throw new Error("Cross-thread start must precede cutoff");
     if (opts.untilOrdinal != null && !opts.untilTime && !after) globalGaps.push({ reason: "cutoff-derived-from-last-parent-event; supply --until-time to cover concurrent work" });
     const validRange = (opts.sinceOrdinal == null || lower !== null) && Number.isFinite(upper);
+    const explicitSinceMs = timestampMs(opts.sinceTime);
     const inTime = (e) => {
       const ms = timestampMs(e.timestamp);
       const end = timestampMs(e.completedAt);
       return validRange && ms !== null && ms < upper && (lower === null || ms >= lower ||
         (end !== null && end >= lower) || (end === null && e.type === "tool"));
     };
+    const rootReturnedInWindow = (e) => {
+      if (!rootT3 || e.outputOrdinal != null || !validRange || lower === null) return false;
+      if (e.type !== "tool" && e.type !== "subagent") return false;
+      const startedMs = timestampMs(e.timestamp);
+      if (startedMs === null || startedMs >= upper) return false;
+      const endMs = timestampMs(e.completedAt);
+      const obsMs = timestampMs(e.observedAt);
+      let returnMs = null;
+      if (endMs !== null) {
+        returnMs = endMs;
+      } else {
+        const hasResultEvidence = e.output != null ||
+          ["completed", "failed", "errored", "cancelled", "interrupted"].includes(String(e.status || "").toLowerCase());
+        if (hasResultEvidence && obsMs !== null) returnMs = obsMs;
+      }
+      if (returnMs === null || returnMs >= upper || returnMs < lower) return false;
+      if (explicitSinceMs === null && opts.sinceOrdinal != null && e.ordinal != null && e.ordinal < opts.sinceOrdinal) {
+        return returnMs > lower || startedMs < lower;
+      }
+      return true;
+    };
     const beforeParentCutoff = (e) => opts.untilOrdinal == null || (e.ordinal != null && e.ordinal <= opts.untilOrdinal);
-    const rootInRange = (e) => beforeParentCutoff(e) && inTime(e) &&
-      (opts.sinceOrdinal == null || (e.ordinal != null && e.ordinal >= opts.sinceOrdinal) || (e.outputOrdinal != null && e.outputOrdinal >= opts.sinceOrdinal));
+    const rootInRange = (e) => {
+      if (!beforeParentCutoff(e)) return false;
+      if (rootReturnedInWindow(e)) return true;
+      return inTime(e) &&
+        (opts.sinceOrdinal == null || (e.ordinal != null && e.ordinal >= opts.sinceOrdinal) || (e.outputOrdinal != null && e.outputOrdinal >= opts.sinceOrdinal));
+    };
     const queue = [{ ref: rootRef, parent: null, inherited: new Set(), referenced: true }];
     for (let cursor = 0; cursor < queue.length; cursor++) {
       const entry = queue[cursor];
@@ -2779,11 +2810,31 @@ export async function collectSubagentEvidence(opts) {
         for (const edge of structural.edges) {
           if (edge.kind !== "subagent" || edge.from !== node.id) continue;
           const relationGaps = structural.gaps.filter((gap) => gap.source === edge.location);
-          gaps.push(...relationGaps);
+          const createdMs = timestampMs(edge.createdAt);
+          let edgeReferenced = true;
+          if (validRange && edge.timeStatus === "before-cutoff" && createdMs !== null) {
+            if (createdMs >= upper) {
+              edgeReferenced = false;
+            } else if (isRoot && opts.sinceOrdinal != null) {
+              const rootPoints = (edge.associationPoints || []).filter(
+                (p) => p.threadId === node.id && p.itemOrdinal != null
+              );
+              if (rootPoints.length > 0) {
+                const ordinalOk = rootPoints.some((p) => p.itemOrdinal >= opts.sinceOrdinal);
+                const timeOk = explicitSinceMs === null ? true : createdMs >= explicitSinceMs;
+                edgeReferenced = ordinalOk && timeOk;
+              } else {
+                edgeReferenced = lower === null || createdMs >= lower;
+              }
+            } else {
+              edgeReferenced = lower === null || createdMs >= lower;
+            }
+          }
+          if (edgeReferenced) gaps.push(...relationGaps);
           queue.push({ ref: { source: "t3", id: edge.to },
             parent: { source: "t3", id: node.id, association: "structural", location: edge.location,
               timeStatus: edge.timeStatus, gaps: relationGaps },
-            inherited: fingerprints, referenced: true });
+            inherited: fingerprints, referenced: edgeReferenced });
         }
       }
       for (const event of data.events) {
@@ -2793,6 +2844,7 @@ export async function collectSubagentEvidence(opts) {
         if (isRoot && !beforeParentCutoff(event)) continue;
         const started = timestampMs(event.timestamp);
         if (started === null || started >= upper) continue;
+        const eventInRange = isRoot ? rootInRange(event) : inTime(event);
         const parent = { source: node.source, id: node.id, location: event.location, itemId: event.itemId || null, ordinal: event.ordinal, timestamp: event.timestamp };
         const refs = [];
         const observed = timestampMs(event.observedAt);
@@ -2800,7 +2852,7 @@ export async function collectSubagentEvidence(opts) {
           (!isRoot || node.source !== "codex" || opts.untilOrdinal == null || (event.outputOrdinal != null && event.outputOrdinal <= opts.untilOrdinal));
         if (event.type === "subagent") {
           if (event.childThreadId) refs.push({ source: "t3", id: event.childThreadId, association: "host-subagent" });
-          else gaps.push({ reason: "subagent-child-id-unavailable", location: event.location });
+          else if (eventInRange) gaps.push({ reason: "subagent-child-id-unavailable", location: event.location });
           parent.subagentId = event.parentSubagentId;
           if (resultInRange) parent.requirementPreview = oneLine(event.prompt, 240);
         } else if (event.type === "tool") {
@@ -2811,20 +2863,20 @@ export async function collectSubagentEvidence(opts) {
               if (typeof value.agent_id === "string") refs.push({ ...nativeRef(value.agent_id), association: "dispatch" });
               if (typeof value.agentId === "string") refs.push({ ...nativeRef(value.agentId), association: "dispatch" });
             }
-            if (!refs.length) {
+            if (!refs.length && eventInRange) {
               gaps.push({ reason: "dispatch-result-unresolved; use host read-only relation lookup", location: event.location });
             }
           }
           const controlIds = agentControlIds({ ...event, output: resultInRange ? event.output : null });
           for (const id of controlIds) refs.push({ ...nativeRef(id), association: "control" });
-          if (isAgentControl(event.toolName, event.input) && !controlIds.length) {
+          if (isAgentControl(event.toolName, event.input) && !controlIds.length && eventInRange) {
             gaps.push({ reason: "control-target-unresolved; inspect parent call at location", location: event.location });
           }
         }
         for (const ref of new Map(refs.map((r) => [`${r.source}:${r.id}`, r])).values()) {
           if (node.source === "codex") parent.nativeParentId = node.id;
           else if (data.providers?.length === 1) parent.nativeParentId = data.providers[0].nativeThreadRef?.nativeId;
-          queue.push({ ref, parent: { ...parent, association: ref.association }, inherited: fingerprints, referenced: isRoot ? rootInRange(event) : inTime(event) });
+          queue.push({ ref, parent: { ...parent, association: ref.association }, inherited: fingerprints, referenced: eventInRange });
         }
       }
     }
@@ -2839,6 +2891,19 @@ export async function collectSubagentEvidence(opts) {
       }
     }
     globalGaps.push(...(nodes.get(rootKey)?.evidence?.gaps || []));
+    const seenGapKeys = new Set(globalGaps.map((g) => `${g.reason || ""}|${g.source || ""}|${g.location || ""}`));
+    for (const key of retained) {
+      for (const p of nodes.get(key)?.parents || []) {
+        if (p.association !== "structural" || !Array.isArray(p.gaps)) continue;
+        for (const g of p.gaps) {
+          const gk = `${g.reason || ""}|${g.source || ""}|${g.location || ""}`;
+          if (!seenGapKeys.has(gk)) {
+            seenGapKeys.add(gk);
+            globalGaps.push(g);
+          }
+        }
+      }
+    }
     for (const node of nodes.values()) {
       if (node.evidence.coverage !== "missing" && node.evidence.gaps.length) node.evidence.coverage = "partial-index; not a completed review";
     }
@@ -2911,22 +2976,57 @@ function formatMarkdown(report) {
   }
   if (Array.isArray(s.runs) && s.runs.length > 0) {
     const statsByRun = new Map((report.runStats || []).map((rs) => [rs.runId, rs]));
+    const inRangeRunIdSet = new Set(
+      Array.isArray(report.inRangeRunIds)
+        ? report.inRangeRunIds
+        : (report.runStats || []).map((rs) => rs.runId)
+    );
+    const hasRangeFilter = s.sinceOrdinal != null || s.untilOrdinal != null;
+    const collapseOutside = hasRangeFilter && Boolean(report.runStats || report.inRangeRunIds);
+    const inRangeCount = report.runStats || report.inRangeRunIds
+      ? s.runs.filter((r) => inRangeRunIdSet.has(r.runId)).length
+      : s.runs.length;
     lines.push("");
-    lines.push(`## Runs / Providers (${s.runs.length})`);
+    lines.push(
+      collapseOutside
+        ? `## Runs / Providers (${inRangeCount} in range / ${s.runs.length} total)`
+        : `## Runs / Providers (${s.runs.length})`
+    );
+    let outsideBatch = [];
+    const flushOutside = () => {
+      if (outsideBatch.length === 0) return;
+      if (outsideBatch.length === 1) {
+        lines.push(`- Run #${outsideBatch[0].ordinal}: 1 run outside range`);
+      } else {
+        lines.push(
+          `- Runs #${outsideBatch[0].ordinal}..#${outsideBatch.at(-1).ordinal}: ${outsideBatch.length} runs outside range`
+        );
+      }
+      outsideBatch = [];
+    };
     for (const r of s.runs) {
-      const freshNote = r.freshContext ? ", freshContext=true" : "";
       const rs = statsByRun.get(r.runId);
-      const statsNote = !report.runStats
+      const inRange = inRangeRunIdSet.has(r.runId);
+      if (collapseOutside && !inRange) {
+        outsideBatch.push(r);
+        continue;
+      }
+      flushOutside();
+      const freshNote = r.freshContext ? ", freshContext=true" : "";
+      const statsNote = !report.runStats && !report.inRangeRunIds
         ? ""
         : rs
         ? ` | tools=${rs.toolCallCount} failed=${rs.failedToolCount} output=${
             rs.assistantMessageCount > 0 ? "yes" : "no"
           } aborts=${rs.errorOrAbortCount}${rs.subagentCount ? ` subagents=${rs.subagentCount}` : ""}`
+        : inRange
+        ? " | compaction/handoff only"
         : " | outside range";
       lines.push(
         `- Run #${r.ordinal}: \`${r.providerInstanceId || "unknown"}\` / \`${r.model || "unknown"}\` (${r.status}${freshNote}, \`${r.runId}\`)${statsNote}`
       );
     }
+    flushOutside();
   }
   if (Array.isArray(report.contextSegments) && report.contextSegments.length > 0) {
     lines.push("");
