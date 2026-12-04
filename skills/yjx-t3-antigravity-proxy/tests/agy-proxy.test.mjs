@@ -8,6 +8,8 @@ import { afterEach, describe, it } from 'node:test';
 import { promisify } from 'node:util';
 import {
   buildUpstreamAcpArgs,
+  buildUpstreamEnv,
+  isAcpSessionInvocation,
   renderPosixLauncher,
   renderWindowsLauncher,
   runRestore,
@@ -1154,8 +1156,8 @@ import path from 'node:path';
 import readline from 'node:readline';
 
 const args = process.argv.slice(2);
-if (args[0] !== 'acp') {
-  console.log('FAKE_UPSTREAM_CLI:' + args.join(' '));
+if (args[0] !== 'acp' || args.includes('--login') || args.includes('--help') || args.includes('-h') || args.includes('--version')) {
+  console.log('FAKE_UPSTREAM_CLI:' + args.join(' ') + '|FILE_TOKEN=' + (process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE || ''));
   process.exit(args.includes('--exit-7') ? 7 : 0);
 }
 
@@ -1166,7 +1168,15 @@ rl.on('line', (line) => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
   if (msg.method === 'initialize') {
-    console.log(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, receivedArgs: args } }));
+    console.log(JSON.stringify({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        receivedArgs: args,
+        fileTokenStorage: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE || null,
+      },
+    }));
   } else if (msg.method === 'session/new') {
     console.log(JSON.stringify({
       jsonrpc: '2.0',
@@ -1251,23 +1261,40 @@ rl.on('line', (line) => {
     assert.equal(statusRes.nodeCheck.ok, true);
     assert.equal(statusRes.config.skipPermissions, true);
 
-    // Non-ACP passthrough preserves stdout and exit code
+    const bridgedTestEnv = { ...testEnv, AGY_ACP_FORCE_FILE_STORAGE: '1' };
+    delete bridgedTestEnv.AGY_CLI_FORCE_FILE_TOKEN_STORAGE;
+
+    // Non-ACP passthrough preserves stdout, exit code, and bridged token storage env
     const passthroughRun = await new Promise((resolve) => {
       const child = spawnLauncher(setupRes.launcherPath, ['--version', '--exit-7'], {
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: testEnv,
+        env: bridgedTestEnv,
       });
       let out = '';
       child.stdout.on('data', (c) => { out += c.toString(); });
       child.on('exit', (code) => resolve({ code, out }));
     });
     assert.equal(passthroughRun.code, 7);
-    assert.match(passthroughRun.out, /FAKE_UPSTREAM_CLI:--version --exit-7/);
+    assert.match(passthroughRun.out, /FAKE_UPSTREAM_CLI:--version --exit-7\|FILE_TOKEN=1/);
+
+    // `acp --login` uses passthrough without --dangerously-skip-permissions while bridging env
+    const acpLoginRun = await new Promise((resolve) => {
+      const child = spawnLauncher(setupRes.launcherPath, ['acp', '--gemini-dir', geminiHome, '--login'], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: bridgedTestEnv,
+      });
+      let out = '';
+      child.stdout.on('data', (c) => { out += c.toString(); });
+      child.on('exit', (code) => resolve({ code, out }));
+    });
+    assert.equal(acpLoginRun.code, 0);
+    assert.match(acpLoginRun.out, /FAKE_UPSTREAM_CLI:acp --gemini-dir .* --login\|FILE_TOKEN=1/);
+    assert.doesNotMatch(acpLoginRun.out, /--dangerously-skip-permissions/);
 
     // End-to-end stdio ACP session via installed launcher
     const acpChild = spawnLauncher(setupRes.launcherPath, ['acp', '--gemini-dir', geminiHome], {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: testEnv,
+      env: bridgedTestEnv,
     });
     const received = [];
     const parser = createLineParser((line) => received.push(JSON.parse(line)));
@@ -1287,6 +1314,7 @@ rl.on('line', (line) => {
     sendRpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1 } });
     const initRes = await waitMsg((m) => m.id === 1);
     assert.ok(initRes.result.receivedArgs.includes('--dangerously-skip-permissions'));
+    assert.equal(initRes.result.fileTokenStorage, '1');
 
     sendRpc({ jsonrpc: '2.0', id: 2, method: 'session/new', params: {} });
     const sNew = await waitMsg((m) => m.id === 2);
@@ -1356,5 +1384,56 @@ rl.on('line', (line) => {
       buildUpstreamAcpArgs(['--login'], { skipPermissions: true }),
       ['--login'],
     );
+    assert.deepEqual(
+      buildUpstreamAcpArgs(['acp', '--gemini-dir', '/tmp/g', '--login'], { skipPermissions: true }),
+      ['acp', '--gemini-dir', '/tmp/g', '--login'],
+    );
+    assert.deepEqual(
+      buildUpstreamAcpArgs(['acp', '--help'], { skipPermissions: true }),
+      ['acp', '--help'],
+    );
+    assert.equal(isAcpSessionInvocation(['acp', '--gemini-dir', '/tmp/g']), true);
+    assert.equal(isAcpSessionInvocation(['acp', '--gemini-dir', '/tmp/g', '--login']), false);
+    assert.equal(isAcpSessionInvocation(['acp', '--help']), false);
+    assert.equal(isAcpSessionInvocation(['acp', '--', '--login']), true);
+    assert.equal(isAcpSessionInvocation(['usage', '--json']), false);
+  });
+
+  it('bridges AGY_ACP_FORCE_FILE_STORAGE to AGY_CLI_FORCE_FILE_TOKEN_STORAGE without clobbering explicit values', () => {
+    assert.equal(
+      buildUpstreamEnv({ AGY_ACP_FORCE_FILE_STORAGE: '1' }).AGY_CLI_FORCE_FILE_TOKEN_STORAGE,
+      '1',
+    );
+    assert.equal(
+      buildUpstreamEnv({ agy_acp_force_file_storage: ' true ' }).AGY_CLI_FORCE_FILE_TOKEN_STORAGE,
+      '1',
+    );
+    assert.equal(
+      buildUpstreamEnv({ AGY_ACP_FORCE_FILE_STORAGE: '0' }).AGY_CLI_FORCE_FILE_TOKEN_STORAGE,
+      undefined,
+    );
+    assert.equal(
+      buildUpstreamEnv({}).AGY_CLI_FORCE_FILE_TOKEN_STORAGE,
+      undefined,
+    );
+    assert.equal(
+      buildUpstreamEnv({
+        AGY_ACP_FORCE_FILE_STORAGE: '1',
+        AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '0',
+      }).AGY_CLI_FORCE_FILE_TOKEN_STORAGE,
+      '0',
+    );
+    const preservedLower = buildUpstreamEnv({
+      AGY_ACP_FORCE_FILE_STORAGE: '1',
+      agy_cli_force_file_token_storage: 'false',
+    });
+    assert.equal(preservedLower.agy_cli_force_file_token_storage, 'false');
+    assert.equal(preservedLower.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, undefined);
+    const emptyLower = buildUpstreamEnv({
+      AGY_ACP_FORCE_FILE_STORAGE: '1',
+      agy_cli_force_file_token_storage: '  ',
+    });
+    assert.equal(emptyLower.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1');
+    assert.equal(emptyLower.agy_cli_force_file_token_storage, undefined);
   });
 });

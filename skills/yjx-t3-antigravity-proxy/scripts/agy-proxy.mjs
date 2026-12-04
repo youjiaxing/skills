@@ -38,10 +38,54 @@ function validateWindowsBatchValue(label, value) {
 }
 
 const SKIP_PERMISSIONS_FLAG = '--dangerously-skip-permissions';
+const NON_SESSION_ACP_FLAGS = new Set(['--login', '--help', '-h', '--version']);
+const ENABLED_ENV_VALUES = new Set(['1', 'true', 'yes', 'on']);
+
+function findEnvEntryCaseInsensitive(env, targetKey) {
+  if (!env || typeof env !== 'object') return null;
+  if (Object.hasOwn(env, targetKey) && env[targetKey] !== undefined) {
+    return [targetKey, env[targetKey]];
+  }
+  const upper = targetKey.toUpperCase();
+  for (const [key, value] of Object.entries(env)) {
+    if (value !== undefined && key.toUpperCase() === upper) {
+      return [key, value];
+    }
+  }
+  return null;
+}
+
+function isEnabledEnvFlag(value) {
+  return typeof value === 'string' && ENABLED_ENV_VALUES.has(value.trim().toLowerCase());
+}
+
+export function buildUpstreamEnv(baseEnv = process.env) {
+  const env = baseEnv && typeof baseEnv === 'object' ? { ...baseEnv } : {};
+  const acpForceEntry = findEnvEntryCaseInsensitive(env, 'AGY_ACP_FORCE_FILE_STORAGE');
+  const cliForceEntry = findEnvEntryCaseInsensitive(env, 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE');
+  const cliForceUnset = !cliForceEntry || String(cliForceEntry[1]).trim() === '';
+  // Antigravity CLI 1.5.16+ replaced AGY_ACP_FORCE_FILE_STORAGE with AGY_CLI_FORCE_FILE_TOKEN_STORAGE.
+  if (acpForceEntry && isEnabledEnvFlag(acpForceEntry[1]) && cliForceUnset) {
+    if (cliForceEntry && cliForceEntry[0] !== 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE') {
+      delete env[cliForceEntry[0]];
+    }
+    env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1';
+  }
+  return env;
+}
+
+export function isAcpSessionInvocation(passthroughArgs) {
+  if (!Array.isArray(passthroughArgs) || passthroughArgs[0] !== 'acp') {
+    return false;
+  }
+  const delimiterIndex = passthroughArgs.indexOf('--');
+  const flags = delimiterIndex >= 0 ? passthroughArgs.slice(1, delimiterIndex) : passthroughArgs.slice(1);
+  return !flags.some((arg) => NON_SESSION_ACP_FLAGS.has(arg));
+}
 
 export function buildUpstreamAcpArgs(passthroughArgs, config = DEFAULT_CONFIG) {
   const args = Array.isArray(passthroughArgs) ? [...passthroughArgs] : [];
-  if (args[0] !== 'acp' || config?.skipPermissions !== true) {
+  if (!isAcpSessionInvocation(args) || config?.skipPermissions !== true) {
     return args;
   }
   if (args.includes(SKIP_PERMISSIONS_FLAG)) {
@@ -418,11 +462,12 @@ export async function runRestore(options = {}) {
   });
 }
 
-async function runPassthroughCommand({ upstreamBinary, upstreamArgs }) {
+async function runPassthroughCommand({ upstreamBinary, upstreamArgs, env }) {
   return await new Promise((resolve) => {
     const child = spawnUpstream(upstreamBinary, upstreamArgs, {
       stdio: 'inherit',
       windowsHide: true,
+      ...(env ? { env } : {}),
     });
     const onSigInt = () => {
       try { child.kill('SIGINT'); } catch {}
@@ -446,11 +491,12 @@ async function runPassthroughCommand({ upstreamBinary, upstreamArgs }) {
   });
 }
 
-async function runAcpProxy({ installDir, upstreamBinary, upstreamArgs, config, geminiHome }) {
+async function runAcpProxy({ installDir, upstreamBinary, upstreamArgs, config, geminiHome, env }) {
   const child = spawnUpstream(upstreamBinary, upstreamArgs, {
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
     detached: process.platform !== 'win32',
+    ...(env ? { env } : {}),
   });
 
   let stdoutQueue = Promise.resolve();
@@ -609,10 +655,13 @@ async function main() {
     forbiddenPaths: [launcherPath],
   });
 
-  if (parsed.passthrough[0] !== 'acp') {
+  const upstreamEnv = buildUpstreamEnv(process.env);
+
+  if (!isAcpSessionInvocation(parsed.passthrough)) {
     const res = await runPassthroughCommand({
       upstreamBinary: upstream.binaryPath,
       upstreamArgs: parsed.passthrough,
+      env: upstreamEnv,
     });
     if (res.signal) {
       process.kill(process.pid, res.signal);
@@ -634,6 +683,7 @@ async function main() {
     upstreamArgs: buildUpstreamAcpArgs(parsed.passthrough, config),
     config,
     geminiHome,
+    env: upstreamEnv,
   });
   if (res.signal) {
     process.exit(1);
