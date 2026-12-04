@@ -20,9 +20,10 @@
    ```
    当不同独立会话累积达 `>= 2` 次（或属高危安全红线 `--safety`），自动进入正式修改提案。
 3. **决策落地记录：**
-   用户确认延后或明确拒绝后即可写入最终状态；确认采纳实施的条目须待改动验证及 [SKILL.md 第 4 节](../SKILL.md) 要求的必要独立评审闭环（在单层执行与轮次上限内完成实质缺陷归零，或对低风险小修/极端合成边界按规定自测披露，或对未决异议项经用户拍板）后再记为 `applied`（`applied` 与 `rejected` 会自动将同 `patternKey` 从活跃候选池移除）：
+   用户确认延后或明确拒绝后即可写入最终状态；确认采纳实施的条目须待改动验证及 [SKILL.md 第 4 节](../SKILL.md) 要求的必要独立评审闭环（在单层执行与轮次上限内完成实质缺陷归零，或对低风险小修/极端合成边界按规定自测披露，或对未决异议项经用户拍板）后再记为 `applied`（`applied` 与 `rejected` 会自动将同 `patternKey` 从活跃候选池移除）。涉及多个文件或工作区外路径时，逐个用可重复的 `--file` 登记真实路径，`--target` 只填主路径或简短摘要；写入后执行 `query` 回读同一条记录，核对路径且无 `missingFiles` 后再报告完成：
    ```bash
-   node "<skill-dir>/scripts/retro-ledger.mjs" record-decision --pattern-key "<slug>" --decision "<applied|deferred|rejected>" --summary "<短述>" --target "<目标文件路径>" --session-id "<id>" --scope "<project|global>" --cwd "<workspace>" [--file "<relative-path>"]
+   node "<skill-dir>/scripts/retro-ledger.mjs" record-decision --pattern-key "<slug>" --decision "<applied|deferred|rejected>" --summary "<短述>" --target "<目标摘要或主路径>" --session-id "<id>" --scope "<project|global>" --cwd "<workspace>" --file "<path-1>" [--file "<path-2>"]
+   node "<skill-dir>/scripts/retro-ledger.mjs" query --cwd "<workspace>" --format json
    ```
 
 ## 前次建议落地回查（Follow-through）
