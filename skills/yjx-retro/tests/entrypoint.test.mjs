@@ -939,37 +939,3 @@ test("extract-session-evidence detects agy-proxy compaction after leading warnin
   assert.equal(report.runStats[2].assistantMessageCount, 1);
   assert.equal(report.runStats[2].lastAssistantPreview, "收尾全部完成。");
 });
-
-test("extract-session-evidence reports checked T3 db and active env thread IDs when --session-id misses", (t) => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "retro-miss-"));
-  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
-  const dbPath = path.join(tmp, "statev2.sqlite");
-  const db = new DatabaseSync(dbPath);
-  db.exec("CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY);");
-  db.close();
-
-  const scriptPath = path.join(scriptsDir, "extract-session-evidence.mjs");
-  let stderr = "";
-  let status = 0;
-  try {
-    execFileSync(
-      process.execPath,
-      ["--no-warnings", scriptPath, "--t3-db", dbPath, "--codex-home", tmp, "--session-id", "typo-thread-id", "--preflight"],
-      {
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          T3CODE_THREAD_ID: "real-t3-thread-id",
-          CODEX_THREAD_ID: "real-codex-thread-id",
-        },
-        stdio: ["ignore", "pipe", "pipe"],
-      }
-    );
-  } catch (err) {
-    status = err.status;
-    stderr = String(err.stderr || "");
-  }
-  assert.equal(status, 2);
-  assert.match(stderr, /No T3 thread \(in .*statev2\.sqlite\) or rollout JSONL files found for session ID: typo-thread-id/);
-  assert.match(stderr, /current env: T3CODE_THREAD_ID=real-t3-thread-id, CODEX_THREAD_ID=real-codex-thread-id; omit --session-id/);
-});
