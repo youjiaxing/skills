@@ -7,7 +7,7 @@ description: 管理 T3 Code 的 Antigravity ACP 上下文封顶代理（macOS �
 
 面向 T3 Code 的 `providers.antigravity.binaryPath` 独立 ACP stdio 代理，通过 [agy-proxy.mjs](scripts/agy-proxy.mjs) 将上游动态下发的 Antigravity 模型展开为可配置的上下文封顶变体，并在接近上限时于下一轮对话前自动执行纯 `/compact`。
 
-仅作用于 Antigravity provider 的外置启动入口与运行目录，不修改 T3 Code 的 `app.asar`，不接管其他 provider，也不替代 `yjx-agent-doctor` 处理通用 Agent 故障。对宿主机真实 `~/.t3/userdata/settings.json` 执行 `--setup` 或 `--restore` 前，确认已获得当前会话对真实配置写入的授权。
+仅作用于 Antigravity provider 的外置启动入口与运行目录，不修改 T3 Code 的 `app.asar`，不接管其他 provider，也不替代 `yjx-agent-doctor` 处理通用 Agent 故障。T3 Code Nightly（`0.1.11-nightly.20261120.4969+`）已原生覆盖 runtime 安装校验、基础 `/compact`、通用 `idleCompaction` 与 Usage Limits；本代理聚焦多档上下文封顶变体、近限自动 `/compact`、`skipPermissions` 与文件存储环境变量桥接。对宿主机真实 `~/.t3/userdata/settings.json` 执行 `--setup` 或 `--restore` 前，确认已获得当前会话对真实配置写入的授权。
 
 ## 1. 前置检查与安装位置
 
@@ -33,7 +33,7 @@ description: 管理 T3 Code 的 Antigravity ACP 上下文封顶代理（macOS �
    若存在多版本 Node，通过 `--node-path <绝对路径>` 显式绑定支持 `node:sqlite` 的 Node 可执行文件；若 T3 目录非默认路径，传 `--t3-home <目录>`。
 2. 确认无报错且已获得写入真实 T3 配置的授权后执行落盘：
    `node scripts/agy-proxy.mjs --setup`
-3. 提示用户：若 T3 Code 正在运行且已有活跃 Antigravity 会话，新配置将在新建或重连 ACP 进程后生效。
+3. 提示用户：新配置对新建或可重连的 ACP 会话生效；对于已用官方内置 binary 建立且不支持原生恢复（`supportsNativeResume: false`）的旧线程，热切 `binaryPath` 后继续发言可能在调用代理前直接报错，代理无法原地接管。
 
 完成条件：`--setup` 返回 `ok: true`，`settings.json` 中 `providers.antigravity.binaryPath` 指向 `<installDir>/bin/antigravity`（Windows 为 `antigravity.cmd`），且首次切换已生成备份记录。
 

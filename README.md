@@ -129,6 +129,10 @@ npx skills add youjiaxing/skills --skill yjx-grill
 - **[`yjx-unslop`](skills/yjx-unslop/SKILL.md)**：生成说明、方案、文档和报告前可自动调用，也支持手动优化已有内容。先组织主线与阅读顺序，再合并无效复述并核对含义；按任务使用调用树、真实代码缩写、图表、微型 diff 或必要 HTML。普通文字编辑不加载全部图示规则，默认只交最终所需内容。
 - 这是唯一技能入口，已合并原直观解释技能；来源与选择吸收记录见[维护说明](skills/yjx-unslop/MAINTENANCE.md)。隐式调用是否实际命中及内容改善程度需在真实任务中观察，静态检查不证明行为效果。
 
+### 14. T3 Code 本机环境维护
+
+- **[`yjx-t3-env`](skills/yjx-t3-env/SKILL.md)**：手动调用（`$yjx-t3-env`）进行跨平台 T3 Code 本机环境交互式盘点与维护。先只读勘测持久化环境变量、Antigravity 封顶代理、Provider 接入模板、`settings.json` 白名单行为开关与已知避坑，按处理状态分组讨论后再串行安全落盘并核验；显式要求时也支持将本机新实践脱敏反哺回仓库基线。代理部署与案例预检分别按注册名委派 [`yjx-t3-antigravity-proxy`](skills/yjx-t3-antigravity-proxy/SKILL.md) 与 [`yjx-agent-doctor`](skills/yjx-agent-doctor/SKILL.md)。
+
 ## 通用图片读取
 
 - **[`yjx-image-reading`](skills/yjx-image-reading/SKILL.md)**：预计持续截图、视频或素材识读的上下文累积值得隔离，或明确要求隔离时，准备保持分辨率的输入副本，并通过独立只读视觉子任务返回文字和来源索引。简单、一次性读图由主代理直接完成，不额外加载准备与派发流程；按整个任务判断，不设固定张数阈值。生活查询、旅行规划、视频课程、QQ、飞书、iPhone 和 `yjx-grill` 的隔离分支引用同一入口。依赖、运行验收和隔离限制见技能说明。
