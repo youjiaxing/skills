@@ -10,6 +10,8 @@ node skills/yjx-feishu-agent/scripts/diagnose-message.mjs --message om_MESSAGE
 
 `codex` 保留桥接收到的结果快照；`execution` 读取本机正在执行的原请求记录，显示状态观察、最近查询和实际内容变化时间。二者可能因任务尚未结束或后来只读核查而不同，不混淆为重复执行。
 
+遇到“重试”“继续”“再来一次”等短指令时，先分别核对当前消息的 `requestId`、目标请求的 `requestId` 和各自的 `turnId`。当前消息的 `execution.status=running` 只能说明当前请求仍在执行；只有确认目标请求已提交新的轮次，才能对外说“已重试”。在出现最终文本、明确失败或明确中断前，继续按运行状态观察并等待最终结果，不把运行快照当作任务结论。
+
 | 证据 | 处理 |
 | --- | --- |
 | `BOT_NOT_MENTIONED`、`USER_NOT_ALLOWED`、`UNSUPPORTED_MESSAGE_TYPE` 等入口原因 | 按当前群/用户授权核对，不自动扩权 |

@@ -6,6 +6,10 @@ import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.project.DumbService
 import com.intellij.openapi.util.Key
 import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vcs.changes.ChangeListManager
+import com.intellij.tasks.TaskManager
+import com.intellij.tasks.impl.TaskManagerImpl
+import com.intellij.openapi.vcs.VcsTaskHandler
 import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.editor.event.DocumentListener
 import com.intellij.execution.*
@@ -469,6 +473,135 @@ startRun = { p, settings, boolean debug ->
     } catch (Throwable t) { failRequest(t) }
 }
 
+def taskManagerFor = { p ->
+    def manager = TaskManager.getManager(p)
+    if (!(manager instanceof TaskManagerImpl)) fail('TASK_API_UNSUPPORTED', '当前 GoLand 未提供可用的本地任务管理 API')
+    manager
+}
+def taskBranch = { branch, boolean original ->
+    [name: branch.name?.toString(), repository: branch.repository?.toString(), original: original]
+}
+def taskSnapshot
+taskSnapshot = { p, task ->
+    def original = task.getBranches(true).collect { taskBranch(it, true) }
+    def feature = task.getBranches(false).collect { taskBranch(it, false) }
+    def handlers = VcsTaskHandler.getAllHandlers(p).collect { handler ->
+        [type: handler.class.name,
+         current: handler.getCurrentTasks().collect { info -> [name: info.name?.toString(), repositories: info.repositories.collect { it.toString() }, remote: info.remote] }]
+    }
+    [id: task.id, summary: task.summary, presentableId: task.presentableId, active: task.active, closed: task.closed,
+     originalBranches: original, featureBranches: feature, vcs: handlers]
+}
+def taskLookup = { p, String id ->
+    def manager = taskManagerFor(p)
+    def task = manager.findTask(id)
+    if (task == null) fail('TASK_NOT_FOUND', '未找到 GoLand 本地任务：' + id)
+    [manager: manager, impl: manager as TaskManagerImpl, task: task]
+}
+def taskAllBranches = { p ->
+    VcsTaskHandler.getAllHandlers(p).collectMany { it.getAllExistingTasks().collect { info -> [name: info.name?.toString(), repositories: info.repositories.collect { it.toString() }, remote: info.remote] } }
+}
+def taskEnsureClean = { p ->
+    def changes = callIf(ChangeListManager.getInstance(p), 'getAllChanges', []) ?: []
+    def unversioned = callIf(ChangeListManager.getInstance(p), 'getUnversionedFiles', []) ?: []
+    if (changes || unversioned) fail('WORKTREE_DIRTY', '项目存在未提交或未跟踪变更；任务分支操作已拒绝')
+}
+def taskModalBlocked = {
+    java.awt.Window.windows.any { it.visible && it instanceof javax.swing.JDialog && it.modal }
+}
+def taskCurrentNames = { snapshot ->
+    snapshot.vcs.collectMany { it.current.collect { it.name } }.findAll { it }
+}
+def taskBranchReady = { snapshot, branches ->
+    def expected = branches.findAll { it.name && it.repository }.groupBy { it.name }.collectEntries { name, items ->
+        [(name): items.collect { it.repository }.toSet()]
+    }
+    def current = snapshot.vcs.collectMany { it.current }.findAll { it.name }.groupBy { it.name }.collectEntries { name, items ->
+        [(name): items.collectMany { it.repositories ?: [] }.toSet()]
+    }
+    expected && expected.every { name, repositories -> (current[name] ?: []).containsAll(repositories) }
+}
+def taskAction = { p ->
+    def manager = taskManagerFor(p)
+    if (operation == 'task.list' || operation == 'task.status') {
+        def tasks = manager.getLocalTasks(true).collect { taskSnapshot(p, it) }
+        def selected = args.task ? tasks.find { it.id == args.task || it.presentableId == args.task } : tasks.find { it.active }
+        if (args.task && selected == null) fail('TASK_NOT_FOUND', '未找到 GoLand 本地任务：' + args.task)
+        finish([outcome: 'ok', activeTask: selected?.id, tasks: operation == 'task.status' ? (selected ? [selected] : []) : tasks,
+                current: selected ? taskCurrentNames(selected) : VcsTaskHandler.getAllHandlers(p).collectMany { it.getCurrentTasks().collect { it.name?.toString() } }.findAll { it }.unique()])
+        return
+    }
+    if (taskModalBlocked()) { finish([outcome: 'blocked', code: 'IDE_MODAL_DIALOG', message: '目标 IDE 存在模态对话框，未执行任务操作']); return }
+    acquire(p.basePath + '\\task')
+    if (operation == 'task.create') {
+        taskEnsureClean(p)
+        if (taskAllBranches(p).any { !it.remote && it.name == args.branch }) fail('BRANCH_EXISTS', '任务分支已存在：' + args.branch)
+        def impl = manager as TaskManagerImpl
+        def previous = manager.activeTask
+        def task = impl.createLocalTask(args.summary.toString())
+        record.dispatched = true
+        app.runWriteAction({ manager.addTask(task) } as Runnable)
+        impl.createBranch(task, previous, args.branch.toString(), null)
+        impl.activateTask(task, true, true)
+        p.save()
+        def expectedId = task.id
+        watch {
+            def actual = taskSnapshot(p, task)
+            if (actual.active && taskBranchReady(actual, actual.featureBranches)) return [outcome: 'ok', task: actual, message: '任务与功能分支已创建并激活']
+            if (taskModalBlocked()) return [outcome: 'blocked', code: 'IDE_MODAL_DIALOG', task: actual, message: '分支操作打开了模态对话框；任务可能已部分创建，查询原 request ID']
+            null
+        }
+        return
+    }
+    def selected = taskLookup(p, args.task)
+    def task = selected.task
+    def impl = selected.impl
+    if (operation == 'task.switch' || operation == 'task.reopen') {
+        taskEnsureClean(p)
+        if (operation == 'task.reopen') app.runWriteAction({ task.setClosed(false) } as Runnable)
+        record.dispatched = true
+        impl.activateTask(task, true)
+        p.save()
+        watch {
+            def actual = taskSnapshot(p, task)
+            if (actual.active && taskBranchReady(actual, actual.featureBranches)) return [outcome: 'ok', task: actual, message: operation == 'task.reopen' ? '任务已重开并激活' : '任务已切换并激活']
+            if (taskModalBlocked()) return [outcome: 'blocked', code: 'IDE_MODAL_DIALOG', task: actual, message: '分支切换打开了模态对话框；查询原 request ID']
+            null
+        }
+        return
+    }
+    if (operation == 'task.merge') {
+        taskEnsureClean(p)
+        if (task.closed) fail('TASK_CLOSED', '任务已关闭，先使用 task reopen')
+        def before = taskSnapshot(p, task)
+        def preflight = [task: before, clean: true, executable: false, confirmRequired: true,
+                         message: '默认只做预检查；传入 --confirm-local-merge 才执行本地合并']
+        if (!args.confirmLocalMerge) { finish([outcome: 'ok', mode: 'dry-run', preflight: preflight]); return }
+        if (!before.originalBranches || before.originalBranches.isEmpty() || !before.featureBranches || before.featureBranches.isEmpty()) fail('TASK_BRANCHES_MISSING', '任务没有完整的原始分支和功能分支关联')
+        record.dispatched = true
+        impl.mergeBranch(task)
+        watch {
+            def actual = taskSnapshot(p, task)
+            if (taskBranchReady(actual, actual.originalBranches)) return [outcome: 'ok', mode: 'local-merge', task: actual, message: '本地合并已完成；未推送、未创建 MR、未删除分支']
+            if (taskModalBlocked()) return [outcome: 'blocked', code: 'IDE_MODAL_DIALOG', task: actual, message: '本地合并打开了模态对话框；查询原 request ID']
+            null
+        }
+        return
+    }
+    if (operation == 'task.close') {
+        record.dispatched = true
+        app.runWriteAction({
+            if (task.active) impl.activateTask(manager.findTask('Default'), true, true)
+            task.setClosed(true)
+            task.setActive(false)
+        } as Runnable)
+        p.save()
+        finish([outcome: 'ok', task: taskSnapshot(p, task), message: '任务已关闭；未执行合并、推送或删除分支'])
+        return
+    }
+    fail('UNKNOWN_OPERATION', '未知任务操作')
+}
+
 // Debug support is defined below; never serialize an IDE object to the protocol.
 def execute = {
     if (registry.requests.size() > 1024) {
@@ -554,6 +687,10 @@ def execute = {
             catch (Throwable t) { info.validation = [state: 'failed', message: cleanText(t.message)] }
         }
         finish([outcome: 'ok', configuration: info]); return
+    }
+    if (operation in ['task.list', 'task.status', 'task.create', 'task.switch', 'task.merge', 'task.close', 'task.reopen']) {
+        taskAction(p)
+        return
     }
     if (operation in ['config.clone', 'config.update']) {
         def settings = selectedConfig(p)

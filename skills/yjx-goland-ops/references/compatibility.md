@@ -37,6 +37,8 @@ node --test skills/yjx-goland-ops/tests/transport.test.mjs
 
 ## 当前验收
 
+2026-12-05，GoLand 2026.2.2.1 在 Windows 真实业务项目上验证了任务 CLI：`task create` 可创建并激活任务及三仓同名功能分支，`task status` 可回读活动任务、任务分支和三仓当前分支；`task merge` 在未提供确认开关时只返回 dry-run 预检查，不修改任务或 Git 分支。`task switch`、`task close`、`task reopen` 和带 `--confirm-local-merge` 的本地合并仍未在用户业务项目上执行。
+
 2026-11-12，正式 Node/Groovy 实现在 Windows、GoLand 2026.2.2.1（GO-262.10315.160）、Go 1.25.8、Node 24.14.0 完成验收：
 
 - 18 项离线功能测试通过，覆盖请求去重、跨目标缓存拒绝、超时恢复、原子路由文件、敏感 JSON 错误、未决项目打开、迟到 probe 不误删新锁、首次回执缺失恢复、固定观察协议及安装链接下的 CLI 入口执行。

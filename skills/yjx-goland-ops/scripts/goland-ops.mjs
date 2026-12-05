@@ -9,6 +9,7 @@ const commands = new Set([
   'project.list', 'project.ensure', 'project.sync', 'doctor',
   'config.list', 'config.show', 'config.check', 'config.clone', 'config.update',
   'run.start', 'run.status', 'run.stop', 'run.restart', 'attempt.show', 'logs',
+  'task.list', 'task.status', 'task.create', 'task.switch', 'task.merge', 'task.close', 'task.reopen',
   'debug.start', 'debug.list', 'debug.status', 'debug.wait', 'debug.pause', 'debug.continue',
   'debug.step-over', 'debug.stop', 'debug.stack', 'debug.variables', 'debug.eval',
   'breakpoint.list', 'breakpoint.set', 'breakpoint.enable', 'breakpoint.disable', 'breakpoint.remove', 'breakpoint.cleanup',
@@ -20,13 +21,15 @@ const help = [
   'project list|ensure|sync   doctor',
   'config list|show|check|clone|update',
   'run start|status|stop|restart    attempt show    logs',
+  'task list|status|create|switch|merge|close|reopen',
   'debug start|list|status|wait|pause|continue|step-over|stop|stack|variables|eval',
   'breakpoint list|set|enable|disable|remove|cleanup',
   '',
   '--ide <launcher> --profile <config-dir> --project <directory>',
   '--properties <idea.properties> --vm-options <file> (custom IDE profiles)',
   '--config <exact name or ID> --session <token> --request <request ID>',
-  '--name <clone name> --patch <JSON file> --revision <config revision>',
+  '--name <clone name> --summary <task summary> --branch <task branch>',
+  '--patch <JSON file> --revision <config revision> --confirm-local-merge',
   '--file <project-relative source> --line <1-based> --breakpoint <ID> --task <task ID>',
   '--pause <pause token> --frame <frame token> --expression <variable.field>',
   '--tail <lines> --filter <substring> --cursor <cursor> --state <paused|running|stopped>',
@@ -38,11 +41,12 @@ const help = [
 ].join('\n');
 
 export function parseCLI(argv) {
-  const strings = ['ide', 'profile', 'project', 'properties', 'vm-options', 'data-dir', 'timeout-ms', 'config', 'session', 'request', 'request-id', 'name', 'patch', 'revision', 'file', 'line', 'breakpoint', 'task', 'pause', 'frame', 'expression', 'tail', 'filter', 'cursor', 'state', 'limit', 'value'];
+  const strings = ['ide', 'profile', 'project', 'properties', 'vm-options', 'data-dir', 'timeout-ms', 'config', 'session', 'request', 'request-id', 'name', 'summary', 'branch', 'patch', 'revision', 'file', 'line', 'breakpoint', 'task', 'pause', 'frame', 'expression', 'tail', 'filter', 'cursor', 'state', 'limit', 'value'];
   const options = Object.fromEntries(strings.map(name => [name, { type: 'string' }]));
   options.help = { type: 'boolean', short: 'h' };
   options['allow-other-sessions'] = { type: 'boolean' };
   options['allow-user-breakpoint'] = { type: 'boolean' };
+  options['confirm-local-merge'] = { type: 'boolean' };
   const parsed = parseArgs({ args: argv, options, allowPositionals: true, strict: true });
   if (parsed.values.help || !parsed.positionals.length) return { help: true };
   const operation = parsed.positionals.join('.');
@@ -54,6 +58,12 @@ export function parseCLI(argv) {
     return value;
   };
   if (operation === 'debug.eval' && !safeFieldExpression(v.expression)) throw new OpsError('UNSAFE_EXPRESSION', '首批求值仅接受变量名或字段访问链；不执行函数、赋值或任意代码');
+  if (operation === 'task.create') {
+    if (typeof v.summary !== 'string' || !v.summary.trim() || v.summary.length > 200) throw new OpsError('SUMMARY_REQUIRED', 'task create 需要 1-200 字符的 --summary');
+    if (typeof v.branch !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/.test(v.branch)) throw new OpsError('BRANCH_REQUIRED', 'task create 需要合法的 --branch');
+  }
+  if (['task.switch', 'task.merge', 'task.close', 'task.reopen'].includes(operation) && (typeof v.task !== 'string' || !/^[A-Za-z0-9_.-]{1,100}$/.test(v.task)))
+    throw new OpsError('TASK_REQUIRED', `${operation} 需要 --task 任务 ID`);
   if (v.request) validateIdentifier(v.request);
   if (v['request-id']) validateIdentifier(v['request-id']);
   return {
@@ -61,13 +71,14 @@ export function parseCLI(argv) {
     target: { ide: v.ide, profile: v.profile, project: v.project, properties: v.properties, vmOptions: v['vm-options'], dataDir: v['data-dir'] },
     requestId: v['request-id'], patchFile: v.patch,
     args: {
-      config: v.config, session: v.session, request: v.request, name: v.name, revision: v.revision,
+      config: v.config, session: v.session, request: v.request, name: v.name, summary: v.summary, branch: v.branch, revision: v.revision,
       file: v.file, line: v.line === undefined ? undefined : number('line', 1, 1, 10000000),
       breakpoint: v.breakpoint, task: v.task, pause: v.pause, frame: v.frame, value: v.value,
       expression: v.expression, tail: number('tail', 100, 1, 1000), filter: v.filter,
       cursor: v.cursor, state: v.state, limit: number('limit', 50, 1, 200),
       allowOtherSessions: v['allow-other-sessions'] === true,
       allowUserBreakpoint: v['allow-user-breakpoint'] === true,
+      confirmLocalMerge: v['confirm-local-merge'] === true,
     },
   };
 }

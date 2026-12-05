@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Bridge, atomicJSON, safeFieldExpression, validateIdentifier, resolveTarget, observeRequest } from '../scripts/lib/host.mjs';
-import { main } from '../scripts/goland-ops.mjs';
+import { main, parseCLI } from '../scripts/goland-ops.mjs';
 
 async function fixture(fn) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'goland-ops-protocol-'));
@@ -21,6 +21,21 @@ async function fixture(fn) {
     await fn({ root, profile, targetDir, id: 'test', env: process.env, project: root, launcher: 'unused' });
   } finally { await rm(root, { recursive: true, force: true }); }
 }
+
+test('task lifecycle CLI keeps merge explicit and carries task arguments in JSON', () => {
+  const create = parseCLI(['task', 'create', '--summary', '索引注册修复', '--branch', 'fix_3.7.1_index_registration', '--project', 'C:/workspace']);
+  assert.equal(create.operation, 'task.create');
+  assert.equal(create.args.summary, '索引注册修复');
+  assert.equal(create.args.branch, 'fix_3.7.1_index_registration');
+  assert.equal(create.args.confirmLocalMerge, false);
+
+  const merge = parseCLI(['task', 'merge', '--task', 'LOCAL-00189', '--confirm-local-merge', '--project', 'C:/workspace']);
+  assert.equal(merge.operation, 'task.merge');
+  assert.equal(merge.args.task, 'LOCAL-00189');
+  assert.equal(merge.args.confirmLocalMerge, true);
+  assert.throws(() => parseCLI(['task', 'create', '--summary', 'bad', '--branch', 'bad branch']), error => error.code === 'BRANCH_REQUIRED');
+  assert.throws(() => parseCLI(['task', 'merge', '--project', 'C:/workspace']), error => error.code === 'TASK_REQUIRED');
+});
 
 test('concurrent identical request IDs dispatch exactly once and never replay uncertain writes', async () => fixture(async target => {
   let dispatched = 0;

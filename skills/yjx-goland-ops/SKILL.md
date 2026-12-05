@@ -7,6 +7,16 @@ description: 通过 GoLand 官方脚本入口管理项目、运行配置和服�
 
 使用本 Skill 的 `scripts/goland-ops.mjs`，通过官方 `ideScript` 操作 IDE。需要 Node.js 20+ 和带 Groovy 脚本引擎的 GoLand；安装与已验范围见[兼容性](references/compatibility.md)。无需注册 MCP、安装额外插件或向 IDE 注入网络服务。
 
+## GoLand 任务与多仓分支
+
+用 `task list/status/create/switch/merge/close/reopen` 管理 GoLand Tasks & Contexts 与项目内全部 Git 仓。任务操作通过 GoLand 官方 `TaskManager`、`TaskManagerImpl` 和 `VcsTaskHandler` 执行，维护任务的原始分支与功能分支关联，不直接改写 `.idea/workspace.xml`。
+
+- `task create` 要求提供 `--summary` 和 `--branch`，先确认项目干净，再创建并激活任务及同名分支。
+- `task switch` 与 `task reopen` 先确认项目干净，恢复任务关联的功能分支和上下文。
+- `task merge` 默认只返回预检查结果；只有明确提供 `--confirm-local-merge` 才执行本地合并。它不推送、不创建 MR、不删除分支。
+- `task close` 只关闭任务元数据，不隐式合并；版本合并应交给项目既有 GitLab MR 流程。
+- 多仓写操作在执行前检查任务分支关联、分支存在性、工作区变更和模态对话框；后置状态未确认时保留原 request ID，不重放。
+
 ## 选择目标
 
 1. 从宿主发现本 Skill 的真实安装目录，不假定当前目录或用户级固定路径。命令的完整参数由 `node <skill-dir>/scripts/goland-ops.mjs --help` 提供；配置与调试的专用用法按需读[命令与结果](references/commands.md)。
