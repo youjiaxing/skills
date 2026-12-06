@@ -1,6 +1,6 @@
 # TB 收集与生命周期
 
-只在用户要求刷新/整理或明确加入跟进时运行，使用当前 `mcp__teambition_mcp__*` 工具；工具不可用时停止 TB 分支。完整处理顺序是：验证 MCP 可调用、核对配置和身份 → 持锁与未决检查 → 完整 Notion 清单 → 发现新候选/刷新已跟踪 → 写入协议 → 核对 `stop` 覆盖率并汇报。协议命令及标准化形状见 [本地写入协议](operations.md)。
+只在用户要求刷新/整理或明确加入跟进时运行，使用当前 `mcp__teambition_mcp__*` 工具；工具不可用时停止 TB 分支。完整处理顺序是：验证 MCP 可调用、核对配置和身份 → 持锁与未决检查 → 完整 Notion 清单 → 发现新候选/刷新已跟踪 → 写入协议 → 核对 `stop` 覆盖率并汇报。优先将本轮原始 MCP 响应通过文件交给[批量同步准备](sync-batch.md)的 `sync-plan` 统一适配和判定；只处理其变化计划、错误、警告和待决候选，避免逐项手工转换。批量入口不支持的读取模式沿用[本地写入协议](operations.md)。
 
 ## 候选发现
 
@@ -20,7 +20,7 @@ MCP 返回的 `content[].text` 通常是 JSON：先检查工具错误及业务 `
 | tfsId | statusName | 用 SearchTaskflowStatusesV3 / QueryTaskTfs 按项目、状态 ID 映射 |
 | dueDate | dueDate | 按当前返回值核实，有值才初始化 |
 | sprintId | iteration | 按 projectId 和 sprintId 查询 SearchSprintsV3 的唯一名称；明确 sprintId 为 null 时传 null，缺失、查询失败或未唯一匹配时省略 iteration 并报告，保留 Notion 原值 |
-| 项目 prefix + uniqueId | shortId | 必须核实项目前缀，不跨项目拼错 |
+| 项目 prefix + uniqueId | shortId | 有 uniqueId 时必须唯一核实项目前缀；失败返回该项错误，不生成省略编号的计划 |
 
 自动新候选：自己负责、未完成、未归档，且不存在于完整 Notion 来源索引、忽略名单或未决操作；`max(created, updated)` 在滚动 `activeWindowDays` 内（默认 90 天）才列候选。时间未知单独报告，不当作陈年单静默丢弃。窗口只影响发现，不裁剪任何已跟踪项或显式报单。
 
@@ -44,7 +44,7 @@ MCP 返回的 `content[].text` 通常是 JSON：先检查工具错误及业务 `
 1. 通过 `QueryTaskV3(taskId)` 读取每项最新详情；可按逗号分隔 ID 分批查询，逐项核对 ID 唯一匹配、必需字段和业务响应，缺失或失败项单独报告；
 2. 按项目去重批量调用 `SearchTaskflowStatusesV3`（映射 `statusName`）与 `SearchSprintsV3`（核实非空 `sprintId` 对应的迭代名称，禁止不查 TB 直接把 Notion 旧迭代值原样塞回）；
 3. 对非本人的非空 `executorId` 去重后调用 `PostV3MemberQuery(userIds="<id1>,<id2>")` 批量映射 `executorName`；
-4. 对刷新集合中的**每一项**调用协调器 `plan` 或 `plan-batch`：无实质变化项由协调器直接返回 `unchanged: true, committed: true` 并更新本地基线，无需外部写入 Notion；仅存在实际变化或新建项才进入 `prepare → dispatch → Notion 写入 → commit`。批量结果逐项检查，失败项保持未覆盖。
+4. 用 `sync-plan` 统一完成刷新集合的适配和计划；低层协议则对**每一项**调用 `plan` 或 `plan-batch`。无实质变化项由协调器更新本地基线，无需外部写入 Notion；仅存在实际变化或新建项才进入 `prepare → dispatch → Notion 写入 → commit`。批量结果逐项检查，失败项保持未覆盖。
 
 新 watched 尚无页面时按明确收录指令或待确认候选处理。列表未出现、权限丢失、空结果、字段缺失不证明转派或完成，保留原状态并报告。同步结束调用 `stop` 时，必须确认返回的 `syncCoverage.unplannedTrackedKeys` 为空且 `candidatesChecked === true`。
 

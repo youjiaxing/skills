@@ -193,6 +193,7 @@ test('syncCoverage tracks planned tracked items and candidate checks accurately'
     plannedCount: 0,
     unplannedTrackedKeys: [`TB:${id}`, `TB:${watchedId}`],
     candidatesChecked: false,
+    preparationBlocked: false,
   });
   await hub.handle({ action: 'plan', task: task() });
   await hub.handle({ action: 'candidates', complete: true, tasks: [] });
@@ -202,6 +203,7 @@ test('syncCoverage tracks planned tracked items and candidate checks accurately'
     plannedCount: 1,
     unplannedTrackedKeys: [`TB:${watchedId}`],
     candidatesChecked: true,
+    preparationBlocked: false,
   });
 });
 

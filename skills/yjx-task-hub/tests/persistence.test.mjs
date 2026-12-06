@@ -61,7 +61,7 @@ test('real coordinator holds exclusive lock across CLI calls, supports --file in
     stopped = run(['stop', '--session', session]);
   }
   assert.equal(stopped.stopped, true);
-  assert.deepEqual(stopped.syncCoverage, { trackedTotal: 0, plannedCount: 0, unplannedTrackedKeys: [], candidatesChecked: false });
+  assert.deepEqual(stopped.syncCoverage, { trackedTotal: 0, plannedCount: 0, unplannedTrackedKeys: [], candidatesChecked: false, preparationBlocked: false });
   assert.equal(fs.existsSync(path.join(root, 'lock.json')), false);
 });
 

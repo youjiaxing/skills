@@ -31,9 +31,10 @@ export function adaptTasks({ tasks, statuses, sprints, members, projects, tbUser
           task.iteration = t.sprintId === null ? null : unique(sprints, s => key(s.projectId) && key(s.id) && s.projectId === t.projectId && s.id === t.sprintId, 'name');
         } catch (error) { warnings.push(`迭代：${error.message}`); }
       } else warnings.push('迭代：字段缺失');
+      if (t.uniqueId != null && !Number.isInteger(t.uniqueId)) throw new Error('项目编号：uniqueId 必须是整数');
       if (Number.isInteger(t.uniqueId)) {
         try { task.shortId = `${unique(projects, p => key(p.id) && p.id === t.projectId, 'uniqueIdPrefix')}-${t.uniqueId}`; }
-        catch (error) { warnings.push(`项目编号：${error.message}`); }
+        catch (error) { throw new Error(`项目编号：${error.message}`); }
       }
       for (const [source, target] of [['created', 'createdAt'], ['updated', 'updatedAt'], ['parentTaskId', 'parentId'], ['dueDate', 'dueDate']]) if (Object.hasOwn(t, source)) task[target] = t[source];
       return { id: t.taskId, task, warnings };

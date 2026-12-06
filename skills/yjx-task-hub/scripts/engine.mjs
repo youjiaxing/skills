@@ -57,8 +57,17 @@ export function indexPages(pages) {
   return index;
 }
 
+export function candidateDisposition(task, config, index, entries, now = Date.now()) {
+  validateEligibility(task);
+  const key = taskKey(task.id);
+  if (task.executorId !== config.tbUserId || task.isDone || task.isArchived) throw new Error('发现阶段输入包含范围外任务，请核对查询和身份');
+  if (index.has(key) || entries[key]?.pendingOp || config.ignoredTaskIds.includes(task.id) || config.watchedTasks.includes(task.id)) return 'excluded';
+  const dates = [task.createdAt, task.updatedAt].map(x => typeof x === 'string' ? Date.parse(x) : NaN).filter(Number.isFinite);
+  if (!dates.length) return 'unknown';
+  return Math.max(...dates) < now - config.activeWindowDays * 86400000 ? 'old' : 'candidate';
+}
+
 export function candidateTasks(tasks, config, index, entries, now = Date.now()) {
-  const cutoff = now - config.activeWindowDays * 86400000;
   const result = { candidates: [], excludedOld: [], unknownDates: [] };
   const seen = new Set();
   for (const task of tasks) {
@@ -66,11 +75,10 @@ export function candidateTasks(tasks, config, index, entries, now = Date.now()) 
     const key = taskKey(task.id);
     if (seen.has(key)) continue;
     seen.add(key);
-    if (task.executorId !== config.tbUserId || task.isDone || task.isArchived) throw new Error('发现阶段输入包含范围外任务，请核对查询和身份');
-    if (index.has(key) || entries[key]?.pendingOp || config.ignoredTaskIds.includes(task.id) || config.watchedTasks.includes(task.id)) continue;
-    const dates = [task.createdAt, task.updatedAt].map(x => typeof x === 'string' ? Date.parse(x) : NaN).filter(Number.isFinite);
-    if (!dates.length) { validateTask(task); result.unknownDates.push(task); }
-    else if (Math.max(...dates) < cutoff) result.excludedOld.push(task.id);
+    const disposition = candidateDisposition(task, config, index, entries, now);
+    if (disposition === 'excluded') continue;
+    if (disposition === 'unknown') { validateTask(task); result.unknownDates.push(task); }
+    else if (disposition === 'old') result.excludedOld.push(task.id);
     else { validateTask(task); result.candidates.push(task); }
   }
   const groups = new Map();

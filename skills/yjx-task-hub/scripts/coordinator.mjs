@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { readJson, atomicJson, validateConfig } from './storage.mjs';
 import { taskKey, normalizePageId, normalizeExternalPage, indexPages, candidateTasks, planTask, planPersonal, verifyPage } from './engine.mjs';
 import { adaptTasks } from './adapt.mjs';
+import { prepareSyncInput, validateSyncPatch } from './sync-input.mjs';
 
 export class Coordinator {
   constructor(root) {
@@ -16,6 +17,7 @@ export class Coordinator {
     this.plannedKeys = new Set();
     this.candidatesChecked = false;
     this.syncAttested = false;
+    this.syncPreparationBlocked = false;
     // prepared is persisted before dispatch. No API call is allowed until dispatch returns.
     const recovered = structuredClone(this.state);
     for (const [key, entry] of Object.entries(recovered.entries)) {
@@ -52,6 +54,7 @@ export class Coordinator {
       plannedCount: trackedKeys.size - unplannedTrackedKeys.length,
       unplannedTrackedKeys,
       candidatesChecked: this.candidatesChecked,
+      preparationBlocked: this.syncPreparationBlocked,
     };
   }
 
@@ -87,11 +90,55 @@ export class Coordinator {
         this.syncAttested = false;
         const coverage = this.syncCoverage();
         if (input.identityVerified !== true || input.paginationVerified !== true || input.iterationsVerified !== true || input.writesVerified !== true || input.candidatesHandled !== true) throw new Error('需要核实身份、分页、迭代、写入结果和候选处理');
-        if (!coverage || !coverage.candidatesChecked || coverage.unplannedTrackedKeys.length || this.pending().length || this.plans.size) throw new Error('同步覆盖、未决操作或未提交计划尚未完成');
+        if (!coverage || coverage.preparationBlocked || !coverage.candidatesChecked || coverage.unplannedTrackedKeys.length || this.pending().length || this.plans.size) throw new Error('同步覆盖、未决操作或未提交计划尚未完成');
         this.syncAttested = true;
         return { attested: true };
       }
       case 'adapt-tasks': return { results: adaptTasks({ ...input, tbUserId: this.config.tbUserId }) };
+      case 'sync-plan': {
+        // A rejected batch must not leave an earlier successful attestation usable.
+        this.syncPreparationBlocked = true;
+        this.plans.clear();
+        this.plannedKeys.clear();
+        this.candidatesChecked = false;
+        this.inventory = null;
+        this.index = null;
+        const prepared = prepareSyncInput(input, this.config, this.state.entries);
+        const inventory = await this.handle({ action: 'inventory', complete: true, pages: prepared.inventory.pages });
+        this.syncPreparationBlocked = true;
+        const candidates = prepared.candidateResult
+          ? await this.handle({ action: 'candidates', complete: true, tasks: prepared.candidates }) : null;
+        const errors = [...prepared.readErrors, ...prepared.candidateErrors];
+        const warnings = [], unchanged = [], changes = [];
+        for (const result of prepared.results) {
+          const key = taskKey(result.id);
+          if (result.error) { errors.push({ key, error: result.error }); continue; }
+          if (this.state.entries[key]?.pendingOp) { errors.push({ key, error: '该项有未决操作，先对账' }); continue; }
+          if (result.warnings.length) warnings.push({ key, warnings: result.warnings });
+          try {
+            const plan = await this.handle({ action: 'plan', task: result.task });
+            validateSyncPatch(plan.properties, prepared.inventory.writableSchema);
+            if (plan.unchanged) unchanged.push({ key, notices: plan.notices });
+            else changes.push({ planId: plan.planId, key, pageId: plan.pageId, type: plan.type, properties: plan.properties, notices: plan.notices });
+          } catch (error) {
+            this.clearPlansForKey(key);
+            this.plannedKeys.delete(key);
+            errors.push({ key, error: error.message });
+          }
+        }
+        const describe = t => ({ id: t.id, title: t.title, parentId: t.parentId ?? null, url: `https://www.teambition.com/task/${t.id}` });
+        const decisions = (candidates?.decisionGroups ?? []).map(group => ({ ...group, tasks: group.taskIds.map(id => describe(candidates.candidates.find(t => t.id === id))) }));
+        const unknownDates = (candidates?.unknownDates ?? []).map(describe);
+        this.syncPreparationBlocked = Boolean(errors.length || warnings.length || decisions.length || unknownDates.length || inventory.conflicts.length);
+        const coverage = this.syncCoverage();
+        return {
+          identity: prepared.identity,
+          inventory: { pages: inventory.pages, conflicts: inventory.conflicts },
+          coverage, unchanged, changes, errors, warnings,
+          candidates: candidates ? { autoIntakeIds: candidates.autoIntakeIds, decisionGroups: decisions, unknownDates, excludedOldCount: candidates.excludedOld.length, untrackedParentAutoIntakes: candidates.untrackedParentAutoIntakes } : null,
+          readyToAttest: !this.syncPreparationBlocked && !coverage.unplannedTrackedKeys.length && !this.pending().length && !this.plans.size,
+        };
+      }
       case 'inventory': {
         if (input.complete !== true || !Array.isArray(input.pages)) throw new Error('需要完整分页后的全库页面清单（complete:true）');
         const normalizedPages = input.pages.map(normalizeExternalPage);
@@ -101,6 +148,7 @@ export class Coordinator {
         this.plannedKeys.clear();
         this.candidatesChecked = false;
         this.syncAttested = false;
+        this.syncPreparationBlocked = false;
         return { pages: this.inventory.length, conflicts: [...this.index].filter(([, pages]) => pages.length > 1).map(([key, pages]) => ({ key, pageIds: pages.map(x => x.pageId) })), pending: this.pending() };
       }
       case 'configure': {
@@ -113,6 +161,7 @@ export class Coordinator {
         this.plans.clear();
         this.plannedKeys.clear();
         this.candidatesChecked = false;
+        this.syncPreparationBlocked = false;
         return { configured: true };
       }
       case 'candidates': {
@@ -321,6 +370,7 @@ export class Coordinator {
         this.plannedKeys.clear();
         this.candidatesChecked = false;
         this.inventory = null;
+        this.syncPreparationBlocked = false;
         this.index = null; // Reconciliation may have adopted a previously unseen page.
         return { resolved: true, key };
       }

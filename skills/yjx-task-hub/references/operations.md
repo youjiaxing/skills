@@ -23,7 +23,9 @@ TB 完整同步使用 `start --sync`，在私有目录写入 `sync-run.json`，�
 
 `init` 与 `request` 支持 `--file <json-path>` 直接按 UTF-8 读取本地 JSON 文件，也兼容从 `stdin` 读取。批量 `inventory`、`candidates` 或含长标题的请求优先写入仓外私有临时文件并通过 `--file` 传入，用后即删；不要把大段 JSON 或不可信任务正文直接拼进 shell 命令行，以免触发 Windows 命令行长度限制（`os error 206`）或转义损坏。需要从会话构造文件时使用可读的 UTF-8 JSON/单引号 here-string，不用 Base64 负载代替结构化输入。
 
-工具原始返回需先适配为以下形状。属性值为 view/rows/fetch 实际读取的扁平字段值，缺失字段显式为 null；每次映射保持一致。
+TB 完整同步优先把本轮 MCP 响应写入私有临时 JSON 文件，用 `action:sync-plan` 一次准备完整清单、候选和计划；输入及摘要见[批量同步准备](sync-batch.md)。仅准备计划，不派发外部请求。批量入口当前接受未过滤、全字段且未截断的 Notion rows；超过 rows 容量或使用 view 时，沿用以下低层协议。
+
+低层协议先将工具返回适配为以下形状。属性值为 view/rows/fetch 实际读取的扁平字段值，缺失字段显式为 null；每次映射保持一致。
 
 ```json
 {
@@ -61,6 +63,7 @@ TB 完整同步使用 `start --sync`，在私有目录写入 `sync-run.json`，�
 | action | 输入要点 | 完成条件 |
 | --- | --- | --- |
 | inventory | complete:true、pages | 单次解码受控字段，返回条数/重复冲突/未决；重置覆盖率并失效旧计划 |
+| sync-plan | 本轮 MCP 响应与请求范围，见[批量输入](sync-batch.md) | 复用 inventory/candidates/plan；返回精简摘要，无变化更新本地基线，实际变化只生成计划 |
 | candidates | complete:true、tasks | 返回候选、autoIntakeIds、decisionGroups、老单 ID、时间未知项；置 `candidatesChecked: true` |
 | adapt-tasks | tasks、statuses、sprints、members、projects 数组和已核实的 tbUserName | 将已获取的 TB 原始字段映射为 task；逐项返回结果或错误，状态项需附所属 projectId；未知迭代不会伪造 |
 | configure | confirmed:true、patch | 修改 watchedTasks/ignoredTaskIds/activeWindowDays/autoCompleteOnTbEnd；要求全局无未决，传完整新值 |
