@@ -43,3 +43,10 @@
   2. 在真实 T3 Code 新开 Antigravity 会话中，T3 会跟随 `~/.gemini/AGENTS.md` 文件软链接将其同步入 `<user_rules>`。
   3. 同一新会话中，代理向上游 `antigravity acp` 注入的 `--dangerously-skip-permissions` 未被宿主下发的 `session/set_mode` 覆盖，且穿透至原生 `invoke_subagent`：子代理执行工作区内 `run_command` 与工作区外 `read_file` 均在 1–2 秒内完成，未再发生 60 秒权限超时；工具声明中仍保留 `ask_question`。
 - **未单独覆盖项**：自动化实测未实际触发 `ask_question` 等待人工点击，交互类弹窗表现如有异常需另行复核。
+
+## 换模型后恢复委派
+
+2026-12-06，T3 Code 的一批研究委派先后出现 429、实际模型与请求模型不一致、502 或断流。取证确认部分查阅已运行，故障通知和空产物目录只说明报告未交付。服务端证据不足以确认并发是故障原因。
+
+- 先核对原任务状态、请求模型和宿主记录的实际模型。用获准模型发起一条短的只读委派（Start every subagent with a fresh context window (do not fork the current conversation).），要求回传一条可打开的来源和对应原文。实际模型符合要求、父会话收到可核验结果后，再恢复并行批次。
+- 中断后先回收已保存的原文、工具回执和未核项。按缺口恢复工作，长任务按专题回传已核实证据，便于下一次接手。
