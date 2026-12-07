@@ -11,7 +11,8 @@ description: 通过 GoLand 官方脚本入口管理项目、运行配置和服�
 
 用 `task list/status/create/switch/merge/close/reopen` 管理 GoLand Tasks & Contexts 与项目内全部 Git 仓。任务操作通过 GoLand 官方 `TaskManager`、`TaskManagerImpl` 和 `VcsTaskHandler` 执行，维护任务的原始分支与功能分支关联，不直接改写 `.idea/workspace.xml`。
 
-- `task create` 要求提供 `--summary` 和 `--branch`，先确认项目干净，再创建并激活任务及同名分支。
+- `task create` 要求提供 `--summary`，并在 `--branch` 与 `--use-current-branches` 中二选一；先确认项目干净。`--branch` 创建并激活任务及同名新分支。
+- 绑定已有分支（如版本分支 `release_x`/`develop_x`）时，先用 git 把各仓切到目标分支并按需更新，再执行 `task create --summary <名称> --use-current-branches`。它只把各仓当前分支登记为任务分支、不登记原始分支，因此 `task merge` 会拒绝该任务；核对结果中的逐仓分支和 `upstream` 落后数（基于上次 fetch）。
 - `task switch` 与 `task reopen` 先确认项目干净，恢复任务关联的功能分支和上下文。
 - `task merge` 默认只返回预检查结果；只有明确提供 `--confirm-local-merge` 才执行本地合并。它不推送、不创建 MR、不删除分支。
 - `task close` 只关闭任务元数据，不隐式合并；版本合并应交给项目既有 GitLab MR 流程。

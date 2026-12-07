@@ -509,6 +509,28 @@ def taskEnsureClean = { p ->
 def taskModalBlocked = {
     java.awt.Window.windows.any { it.visible && it instanceof javax.swing.JDialog && it.modal }
 }
+// DVCS classes belong to the VCS plugin loader, not the ideScript loader; resolve them through a handler.
+def taskRepositories = { p ->
+    def handlers = VcsTaskHandler.getAllHandlers(p)
+    if (!handlers) return []
+    def cls = Class.forName('com.intellij.dvcs.repo.VcsRepositoryManager', true, handlers[0].class.classLoader)
+    cls.getMethod('getInstance', com.intellij.openapi.project.Project).invoke(null, p).getRepositories().toList()
+}
+// Branch named by HEAD on disk; null when detached or unreadable, so callers fail closed.
+def taskDiskBranch = { String repoPath ->
+    try {
+        def dotGit = new File(repoPath, '.git')
+        def gitDir = dotGit
+        if (dotGit.isFile()) {
+            def target = dotGit.text.trim()
+            if (!target.startsWith('gitdir:')) return null
+            gitDir = new File(target.substring(7).trim())
+            if (!gitDir.absolute) gitDir = new File(repoPath, target.substring(7).trim())
+        }
+        def head = new File(gitDir, 'HEAD').text.trim()
+        head.startsWith('ref: refs/heads/') ? head.substring('ref: refs/heads/'.length()) : null
+    } catch (Throwable ignored) { null }
+}
 def taskCurrentNames = { snapshot ->
     snapshot.vcs.collectMany { it.current.collect { it.name } }.findAll { it }
 }
@@ -533,6 +555,43 @@ def taskAction = { p ->
     }
     if (taskModalBlocked()) { finish([outcome: 'blocked', code: 'IDE_MODAL_DIALOG', message: '目标 IDE 存在模态对话框，未执行任务操作']); return }
     acquire(p.basePath + '\\task')
+    if (operation == 'task.create' && args.useCurrentBranches) {
+        // Binds branches the caller already checked out. Records feature branches only: with no
+        // original branch, task merge refuses instead of merging e.g. release_x into a feature branch.
+        taskEnsureClean(p)
+        // Enumerate every repository: VcsTaskHandler.getCurrentTasks() silently skips detached repos
+        // and collapses to one branch group when Git branch sync is enabled.
+        def bound = taskRepositories(p).collect { r -> [path: r.presentableUrl.toString(), branch: r.currentBranchName?.toString(), state: r.state?.toString(), vcs: r.vcs?.name?.toString()] }
+        if (!bound) fail('NO_VCS_REPOSITORY', '项目内没有可绑定的 VCS 仓库')
+        def names = { items -> items.collect { new File(it.path).name }.join(', ') }
+        def foreign = bound.findAll { it.vcs != 'Git' }
+        if (foreign) fail('UNSUPPORTED_VCS', '绑定当前分支仅支持 Git 仓库：' + names(foreign))
+        def detached = bound.findAll { !it.branch }
+        if (detached) fail('DETACHED_HEAD', '以下仓库未处于分支上，先切到要绑定的分支：' + names(detached))
+        def abnormal = bound.findAll { it.state != 'NORMAL' }
+        if (abnormal) fail('REPOSITORY_STATE', '以下仓库处于合并、变基等中间状态：' + names(abnormal))
+        // The IDE learns about external checkouts asynchronously; refuse rather than bind a stale branch.
+        def stale = bound.findAll { taskDiskBranch(it.path) != it.branch }
+        if (stale) fail('IDE_VCS_STALE', 'IDE 记录的当前分支与磁盘 HEAD 不一致，IDE 可能尚未感知外部切换，稍后重试：' + names(stale))
+        def infos = bound.groupBy { it.branch }.collect { name, items -> new VcsTaskHandler.TaskInfo(name, items.collect { it.path }) }
+        def expected = bound.collectEntries { [(it.path): it.branch] }
+        def impl = manager as TaskManagerImpl
+        def task = impl.createLocalTask(args.summary.toString())
+        record.dispatched = true
+        app.runWriteAction({ manager.addTask(task) } as Runnable)
+        TaskManagerImpl.addBranches(task, infos as VcsTaskHandler.TaskInfo[], false)
+        impl.activateTask(task, true, true)
+        p.save()
+        watch {
+            def actual = taskSnapshot(p, task)
+            def recorded = actual.featureBranches.collectEntries { [(it.repository): it.name] }
+            if (actual.active && actual.originalBranches.isEmpty() && recorded == expected)
+                return [outcome: 'ok', mode: 'use-current-branches', task: actual, message: '任务已创建并绑定各仓当前分支；未新建或切换分支，未记录原始分支']
+            if (taskModalBlocked()) return [outcome: 'blocked', code: 'IDE_MODAL_DIALOG', task: actual, message: '任务操作打开了模态对话框；任务可能已部分创建，查询原 request ID']
+            null
+        }
+        return
+    }
     if (operation == 'task.create') {
         taskEnsureClean(p)
         if (taskAllBranches(p).any { !it.remote && it.name == args.branch }) fail('BRANCH_EXISTS', '任务分支已存在：' + args.branch)

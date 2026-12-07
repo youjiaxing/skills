@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { parseArgs } from 'node:util';
+import { parseArgs, promisify } from 'node:util';
+import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readFile, realpath } from 'node:fs/promises';
 import { Bridge, OpsError, resolveTarget, safeFieldExpression, validateIdentifier, observeRequest } from './lib/host.mjs';
@@ -28,7 +29,8 @@ const help = [
   '--ide <launcher> --profile <config-dir> --project <directory>',
   '--properties <idea.properties> --vm-options <file> (custom IDE profiles)',
   '--config <exact name or ID> --session <token> --request <request ID>',
-  '--name <clone name> --summary <task summary> --branch <task branch>',
+  '--name <clone name> --summary <task summary> --branch <new task branch>',
+  '--use-current-branches (task create: bind each repo\'s current branch instead of --branch)',
   '--patch <JSON file> --revision <config revision> --confirm-local-merge',
   '--file <project-relative source> --line <1-based> --breakpoint <ID> --task <task ID>',
   '--pause <pause token> --frame <frame token> --expression <variable.field>',
@@ -47,6 +49,7 @@ export function parseCLI(argv) {
   options['allow-other-sessions'] = { type: 'boolean' };
   options['allow-user-breakpoint'] = { type: 'boolean' };
   options['confirm-local-merge'] = { type: 'boolean' };
+  options['use-current-branches'] = { type: 'boolean' };
   const parsed = parseArgs({ args: argv, options, allowPositionals: true, strict: true });
   if (parsed.values.help || !parsed.positionals.length) return { help: true };
   const operation = parsed.positionals.join('.');
@@ -60,7 +63,9 @@ export function parseCLI(argv) {
   if (operation === 'debug.eval' && !safeFieldExpression(v.expression)) throw new OpsError('UNSAFE_EXPRESSION', '首批求值仅接受变量名或字段访问链；不执行函数、赋值或任意代码');
   if (operation === 'task.create') {
     if (typeof v.summary !== 'string' || !v.summary.trim() || v.summary.length > 200) throw new OpsError('SUMMARY_REQUIRED', 'task create 需要 1-200 字符的 --summary');
-    if (typeof v.branch !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/.test(v.branch)) throw new OpsError('BRANCH_REQUIRED', 'task create 需要合法的 --branch');
+    if (v['use-current-branches'] && v.branch !== undefined) throw new OpsError('BRANCH_MODE_CONFLICT', '--branch 与 --use-current-branches 只能二选一');
+    if (!v['use-current-branches'] && (typeof v.branch !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/.test(v.branch)))
+      throw new OpsError('BRANCH_REQUIRED', 'task create 需要合法的 --branch，或使用 --use-current-branches');
   }
   if (['task.switch', 'task.merge', 'task.close', 'task.reopen'].includes(operation) && (typeof v.task !== 'string' || !/^[A-Za-z0-9_.-]{1,100}$/.test(v.task)))
     throw new OpsError('TASK_REQUIRED', `${operation} 需要 --task 任务 ID`);
@@ -79,8 +84,20 @@ export function parseCLI(argv) {
       allowOtherSessions: v['allow-other-sessions'] === true,
       allowUserBreakpoint: v['allow-user-breakpoint'] === true,
       confirmLocalMerge: v['confirm-local-merge'] === true,
+      useCurrentBranches: v['use-current-branches'] === true,
     },
   };
+}
+// Lets the caller spot a stale or wrong binding; a failed comparison never changes the outcome.
+async function upstreamReport(branches) {
+  const run = promisify(execFile);
+  return Promise.all(branches.map(async ({ name, repository }) => {
+    try {
+      const { stdout } = await run('git', ['-C', repository, 'rev-list', '--left-right', '--count', `refs/heads/${name}...${name}@{upstream}`], { windowsHide: true, timeout: 15000 });
+      const [ahead, behind] = stdout.trim().split(/\s+/).map(Number);
+      return { repository, branch: name, ahead, behind };
+    } catch { return { repository, branch: name, upstream: null, message: '无上游分支或无法比较' }; }
+  }));
 }
 export async function main(argv = process.argv.slice(2)) {
   try {
@@ -106,6 +123,7 @@ export async function main(argv = process.argv.slice(2)) {
       }
       else result = await bridge.send(command.operation, command.args, { id: command.requestId });
     } else result = await bridge.send(command.operation, command.args, { id: command.requestId });
+    if (result.mode === 'use-current-branches' && result.task) result.upstream = await upstreamReport(result.task.featureBranches);
     console.log(JSON.stringify(result, null, 2));
     return { ok: 0, failed: 1, blocked: 2, pending: 3, unknown: 3 }[result.outcome] ?? 1;
   } catch (error) {

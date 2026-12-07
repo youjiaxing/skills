@@ -34,6 +34,13 @@ test('task lifecycle CLI keeps merge explicit and carries task arguments in JSON
   assert.equal(merge.args.task, 'LOCAL-00189');
   assert.equal(merge.args.confirmLocalMerge, true);
   assert.throws(() => parseCLI(['task', 'create', '--summary', 'bad', '--branch', 'bad branch']), error => error.code === 'BRANCH_REQUIRED');
+  assert.throws(() => parseCLI(['task', 'create', '--summary', 'no branch mode']), error => error.code === 'BRANCH_REQUIRED');
+
+  const bind = parseCLI(['task', 'create', '--summary', 'Release3.7.1', '--use-current-branches', '--project', 'C:/workspace']);
+  assert.equal(bind.args.useCurrentBranches, true);
+  assert.equal(bind.args.branch, undefined);
+  assert.equal(create.args.useCurrentBranches, false);
+  assert.throws(() => parseCLI(['task', 'create', '--summary', 'both', '--branch', 'release_3.7.1', '--use-current-branches']), error => error.code === 'BRANCH_MODE_CONFLICT');
   assert.throws(() => parseCLI(['task', 'merge', '--project', 'C:/workspace']), error => error.code === 'TASK_REQUIRED');
 });
 
