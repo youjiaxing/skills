@@ -99,6 +99,24 @@ async function upstreamReport(branches) {
     } catch { return { repository, branch: name, upstream: null, message: '无上游分支或无法比较' }; }
   }));
 }
+async function gitPorcelain(repository) {
+  const { stdout } = await promisify(execFile)('git', ['-C', repository, 'status', '--porcelain', '--untracked-files=normal'], { windowsHide: true, timeout: 15000 });
+  return stdout;
+}
+// The IDE change list lags external git operations. Only when git confirms every reported root is clean
+// does a fresh refusal become the retryable IDE_VCS_STALE; any dirty root, failed check or replayed
+// (cached/historical) result keeps WORKTREE_DIRTY as recorded.
+export async function reconcileWorktreeDirty(result, gitStatus = gitPorcelain) {
+  if (result?.code !== 'WORKTREE_DIRTY' || result.cached || result.historical) return result;
+  if (!Array.isArray(result.repositories) || !result.repositories.length) return result;
+  const clean = await Promise.all(result.repositories.map(async repository => {
+    try { return (await gitStatus(repository)).trim() === ''; } catch { return false; }
+  }));
+  if (!clean.every(Boolean)) return result;
+  const rescan = result.rescanRequested === true ? '已请求 IDE 重新扫描' : 'IDE 重新扫描请求未确认';
+  return { ...result, code: 'IDE_VCS_STALE', ideCode: 'WORKTREE_DIRTY',
+    message: `git 显示各仓均无未提交或未跟踪变更，IDE 改动列表尚未刷新（${rescan}）；不带原 request ID 间隔重试` };
+}
 export async function main(argv = process.argv.slice(2)) {
   try {
     const command = parseCLI(argv);
@@ -123,6 +141,7 @@ export async function main(argv = process.argv.slice(2)) {
       }
       else result = await bridge.send(command.operation, command.args, { id: command.requestId });
     } else result = await bridge.send(command.operation, command.args, { id: command.requestId });
+    if (command.operation.startsWith('task.')) result = await reconcileWorktreeDirty(result);
     if (result.mode === 'use-current-branches' && result.task) result.upstream = await upstreamReport(result.task.featureBranches);
     console.log(JSON.stringify(result, null, 2));
     return { ok: 0, failed: 1, blocked: 2, pending: 3, unknown: 3 }[result.outcome] ?? 1;

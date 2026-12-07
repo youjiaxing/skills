@@ -147,6 +147,11 @@ def failRequest = { Throwable t ->
     } else {
         def response = errorResponse(t)
         if (record.previousSessionStopped) response.previousSessionState = 'stopped'
+        if (response.code == 'WORKTREE_DIRTY') {
+            if (record.worktreeRepositories) response.repositories = record.worktreeRepositories
+            if (record.rescanRequested != null) response.rescanRequested = record.rescanRequested
+            if (record.worktreeCheckError) response.diagnostic = record.worktreeCheckError
+        }
         finish(response)
     }
 }
@@ -550,11 +555,6 @@ def taskLookup = { p, String id ->
 def taskAllBranches = { p ->
     VcsTaskHandler.getAllHandlers(p).collectMany { it.getAllExistingTasks().collect { info -> [name: info.name?.toString(), repositories: info.repositories.collect { it.toString() }, remote: info.remote] } }
 }
-def taskEnsureClean = { p ->
-    def changes = callIf(ChangeListManager.getInstance(p), 'getAllChanges', []) ?: []
-    def unversioned = callIf(ChangeListManager.getInstance(p), 'getUnversionedFiles', []) ?: []
-    if (changes || unversioned) fail('WORKTREE_DIRTY', '项目存在未提交或未跟踪变更；任务分支操作已拒绝')
-}
 def taskModalBlocked = {
     java.awt.Window.windows.any { it.visible && it instanceof javax.swing.JDialog && it.modal }
 }
@@ -564,6 +564,26 @@ def taskRepositories = { p ->
     if (!handlers) return []
     def cls = Class.forName('com.intellij.dvcs.repo.VcsRepositoryManager', true, handlers[0].class.classLoader)
     cls.getMethod('getInstance', com.intellij.openapi.project.Project).invoke(null, p).getRepositories().toList()
+}
+def taskEnsureClean = { p ->
+    def clm = ChangeListManager.getInstance(p)
+    def changes = callIf(clm, 'getAllChanges', []) ?: []
+    def unversioned = callIf(clm, 'getUnversionedFiles', []) ?: []
+    if (!(changes || unversioned)) return
+    // The change list lags external git operations: request a rescan and hand the Git roots to the CLI,
+    // which reports a retryable IDE_VCS_STALE only when git confirms every root is clean. Roots are withheld
+    // when the IDE state cannot be fully explained by those Git roots (other VCS roots, unsaved documents).
+    try {
+        def repos = taskRepositories(p)
+        def roots = com.intellij.openapi.vcs.ProjectLevelVcsManager.getInstance(p).allVcsRoots.toList()
+        def unsaved = com.intellij.openapi.fileEditor.FileDocumentManager.getInstance().unsavedDocuments.length > 0
+        if (repos && !unsaved && repos.every { it.vcs?.name?.toString() == 'Git' } && roots.size() == repos.size() &&
+                roots.every { it.vcs?.name?.toString() == 'Git' })
+            record.worktreeRepositories = repos.collect { it.presentableUrl.toString() }
+    } catch (Throwable t) { record.worktreeCheckError = cleanText(t.toString()) }
+    try { com.intellij.openapi.vcs.changes.VcsDirtyScopeManager.getInstance(p).markEverythingDirty(); record.rescanRequested = true }
+    catch (Throwable t) { record.rescanRequested = false; record.worktreeCheckError = [record.worktreeCheckError, cleanText(t.toString())].findAll().join('; ') }
+    fail('WORKTREE_DIRTY', '项目存在未提交或未跟踪变更；任务分支操作已拒绝')
 }
 // Branch named by HEAD on disk; null when detached or unreadable, so callers fail closed.
 def taskDiskBranch = { String repoPath ->

@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Bridge, atomicJSON, safeFieldExpression, validateIdentifier, resolveTarget, observeRequest } from '../scripts/lib/host.mjs';
-import { main, parseCLI } from '../scripts/goland-ops.mjs';
+import { main, parseCLI, reconcileWorktreeDirty } from '../scripts/goland-ops.mjs';
 
 async function fixture(fn) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'goland-ops-protocol-'));
@@ -42,6 +42,19 @@ test('task lifecycle CLI keeps merge explicit and carries task arguments in JSON
   assert.equal(create.args.useCurrentBranches, false);
   assert.throws(() => parseCLI(['task', 'create', '--summary', 'both', '--branch', 'release_3.7.1', '--use-current-branches']), error => error.code === 'BRANCH_MODE_CONFLICT');
   assert.throws(() => parseCLI(['task', 'merge', '--project', 'C:/workspace']), error => error.code === 'TASK_REQUIRED');
+});
+
+test('a dirty IDE change list becomes retryable only when git confirms every root is clean', async () => {
+  const dirty = { outcome: 'failed', code: 'WORKTREE_DIRTY', message: 'x', repositories: ['A', 'B'] };
+  const clean = await reconcileWorktreeDirty(dirty, async () => '');
+  assert.equal(clean.code, 'IDE_VCS_STALE');
+  assert.equal(clean.ideCode, 'WORKTREE_DIRTY');
+  assert.equal(clean.outcome, 'failed');
+  assert.equal((await reconcileWorktreeDirty(dirty, async repo => (repo === 'B' ? '?? new.go\n' : ''))).code, 'WORKTREE_DIRTY');
+  assert.equal((await reconcileWorktreeDirty(dirty, async repo => { if (repo === 'B') throw new Error('git failed'); return ''; })).code, 'WORKTREE_DIRTY');
+  assert.equal((await reconcileWorktreeDirty({ ...dirty, repositories: undefined }, async () => '')).code, 'WORKTREE_DIRTY');
+  assert.equal((await reconcileWorktreeDirty({ ...dirty, repositories: [] }, async () => '')).code, 'WORKTREE_DIRTY');
+  assert.equal((await reconcileWorktreeDirty({ ...dirty, cached: true, historical: true }, async () => '')).code, 'WORKTREE_DIRTY');
 });
 
 test('concurrent identical request IDs dispatch exactly once and never replay uncertain writes', async () => fixture(async target => {

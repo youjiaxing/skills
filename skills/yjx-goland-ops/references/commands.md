@@ -49,7 +49,7 @@ node <entry> task close --task LOCAL-00189 --project <project> ...
 node <entry> task reopen --task LOCAL-00189 --project <project> ...
 ```
 
-`task create`、`task switch`、`task reopen` 和 `task close` 是多仓任务操作，要求工作区没有未提交或未跟踪文件。`task merge` 默认只做预检查；`--confirm-local-merge` 才调用 GoLand 的本地分支合并能力。合并不会推送、创建 MR 或删除分支，Vikingar 版本交付仍使用 GitLab MR。
+`task create`、`task switch`、`task reopen` 和 `task merge` 要求工作区没有未提交或未跟踪文件。外部 git 操作（如 stash、checkout）后 IDE 改动列表可能滞后数分钟：IDE 报有改动、git 确认各仓干净，且没有其他 VCS 根或未保存文档时返回 `IDE_VCS_STALE`（`ideCode: WORKTREE_DIRTY`，`rescanRequested` 表示是否已请求 IDE 重扫）。此时不带原 request ID，约每 30 秒重试，持续约 5 分钟仍不变再请用户激活 GoLand 窗口；仍为 `WORKTREE_DIRTY` 表示确有改动或无法核实。`attempt show` 回放保留 IDE 原始的 `WORKTREE_DIRTY`。`task merge` 默认只做预检查；`--confirm-local-merge` 才调用 GoLand 的本地分支合并能力。合并不会推送、创建 MR 或删除分支，Vikingar 版本交付仍使用 GitLab MR。
 
 任务写操作在执行前检查任务分支关联、分支存在性和 IDE 模态对话框，并在后置状态可观察后才返回成功。返回 `unknown` 或 `blocked` 时保留 `requestId`，使用 `attempt show --request <requestId>` 查询原请求，不要重放。
 
