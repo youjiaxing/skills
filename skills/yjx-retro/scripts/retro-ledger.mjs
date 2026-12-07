@@ -631,6 +631,7 @@ export function queryLedger({
           patternKey: d.patternKey,
           summary: d.summary,
           target: d.target,
+          relatedFiles: d.relatedFiles || [],
           decidedAt: d.decidedAt,
           missingFiles,
           unverifiedFiles,

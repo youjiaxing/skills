@@ -237,6 +237,7 @@ test("retro-ledger stores baseRoot for global scope and reports legacy cross-rep
 
   const fromOther = queryLedger({ stateDir, scope: "global", cwd: otherRoot });
   const byKey = new Map(fromOther.followThrough.map((f) => [f.patternKey, f]));
+  assert.deepEqual(byKey.get("new-global-with-baseroot").relatedFiles, ["skills/demo/SKILL.md"]);
   assert.deepEqual(byKey.get("new-global-with-baseroot").missingFiles, []);
   assert.deepEqual(byKey.get("new-global-with-baseroot").unverifiedFiles, []);
   assert.deepEqual(byKey.get("missing-global-with-baseroot").missingFiles, ["skills/demo/MISSING.md"]);
@@ -273,11 +274,13 @@ test("retro-ledger stores baseRoot for global scope and reports legacy cross-rep
   const projectFromSkills = queryLedger({ stateDir, scope: "project", cwd: skillsRoot });
   const multiEntry = projectFromSkills.followThrough.find((f) => f.patternKey === "multi-target-without-files");
   assert.ok(multiEntry);
+  assert.deepEqual(multiEntry.relatedFiles, []);
   assert.deepEqual(multiEntry.missingFiles, []);
 
   const crossFromOther = queryLedger({ stateDir, scope: "global", cwd: otherRoot });
   const crossEntryOther = crossFromOther.followThrough.find((f) => f.patternKey === "cross-repo-global-from-other-cwd");
   assert.ok(crossEntryOther);
+  assert.deepEqual(crossEntryOther.relatedFiles, ["skills/demo/SKILL.md"]);
   assert.deepEqual(crossEntryOther.missingFiles, []);
 });
 

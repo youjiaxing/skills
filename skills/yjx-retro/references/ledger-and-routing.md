@@ -12,7 +12,7 @@
    ```bash
    node "<skill-dir>/scripts/retro-ledger.mjs" query --cwd "<workspace>" --format md
    ```
-   查询仅返回当前作用域最近至多 3 条 `applied`（用于落地回查）、已达晋升门槛的 `readyCandidates`、待累积的活跃弱候选，以及 `rejectedKeys` 指纹清单（已拒绝项默认 180 天滚动保留、单作用域至多 200 条 LRU，不向用户反复推销，除非本次出现新反证或用户显式要求重审）。
+   Markdown 输出按 `--limit`（默认 10）展示最近 `applied`（落地回查）、`Candidates Ready to Promote`、`Active Weak Candidates`，以及前 20 条 `Rejected Fingerprints`；`--format json` 中 `followThrough[]`、`readyCandidates[]`、`activeCandidates[]` 与 `deferredItems[]`（延后项仅在 JSON 返回）均受 `--limit` 约束，`rejectedKeys[]` 返回保留期内的全部指纹（已拒绝项默认 180 天滚动保留、单作用域至多 200 条 LRU，不向用户反复推销，除非本次出现新反证或用户显式要求重审）。
 2. **弱信号暂存与晋升：**
    单次会话证据不足以立刻改正式规则或 Skill 时，记录为候选（非高危安全条目默认 60 天未复发自动过期，单作用域上限 50 条 LRU）：
    ```bash
@@ -20,10 +20,10 @@
    ```
    当不同独立会话累积达 `>= 2` 次（或属高危安全红线 `--safety`），自动进入正式修改提案。
 3. **决策落地记录：**
-   用户确认延后或明确拒绝后即可写入最终状态；确认采纳实施的条目须待改动验证及 [SKILL.md 第 4 节](../SKILL.md) 要求的必要独立评审闭环（在单层执行与轮次上限内完成实质缺陷归零，或对低风险小修/极端合成边界按规定自测披露，或对未决异议项经用户拍板）后再记为 `applied`（`applied` 与 `rejected` 会自动将同 `patternKey` 从活跃候选池移除）。涉及多个文件或工作区外路径时，逐个用可重复的 `--file` 登记真实路径，`--target` 只填主路径或简短摘要；写入后执行 `query` 回读同一条记录，核对路径且无 `missingFiles` 后再报告完成：
+   用户确认延后或明确拒绝后即可写入最终状态；确认采纳实施的条目须待改动验证及 [SKILL.md 第 4 节](../SKILL.md) 要求的必要独立评审闭环（在单层执行与轮次上限内完成实质缺陷归零，或对低风险小修/极端合成边界按规定自测披露，或对未决异议项经用户拍板）后再记为 `applied`（`applied` 与 `rejected` 会自动将同 `patternKey` 从活跃候选池移除）。涉及多个文件或工作区外路径时，逐个用可重复的 `--file` 登记真实路径，`--target` 只填主路径或简短摘要；写入后沿用相同 `--scope` 执行 `query --format json` 并按 `scope` 与 `patternKey` 回读核对，确认目标记录落位无误后再报告完成（`applied` 在 `followThrough[]`，含 `relatedFiles`、`missingFiles`、`unverifiedFiles`，不含 `decision`，需核对路径且 `missingFiles` 与 `unverifiedFiles` 均为空；`deferred` 与 `rejected` 分别在 `deferredItems[]` 与 `rejectedKeys[]`）：
    ```bash
    node "<skill-dir>/scripts/retro-ledger.mjs" record-decision --pattern-key "<slug>" --decision "<applied|deferred|rejected>" --summary "<短述>" --target "<目标摘要或主路径>" --session-id "<id>" --scope "<project|global>" --cwd "<workspace>" --file "<path-1>" [--file "<path-2>"]
-   node "<skill-dir>/scripts/retro-ledger.mjs" query --cwd "<workspace>" --format json
+   node "<skill-dir>/scripts/retro-ledger.mjs" query --scope "<project|global>" --cwd "<workspace>" --format json
    ```
 
 ## 前次建议落地回查（Follow-through）
