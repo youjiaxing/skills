@@ -12,7 +12,7 @@
 | --- | --- |
 | action | `"sync-plan"` |
 | autoCompleteOnTbEnd | 本任务策略的显式 boolean，必须与配置一致；配置未设置表示 false |
-| identity | `GetUsersMe` 响应，核实 userId 与 name |
+| identity | 从 `GetUsersMe` 响应只取 `{userId, name}`；原始响应含 accessCode 等认证信息，整段粘贴会被拒绝 |
 | notion.schema | fetch 配置数据源的响应，含绑定一致的 `<data-source-state>` |
 | notion.request | 实际 rows 请求的 data：`{mode:"rows", data_source_url:<绑定URL>, limit:100}`；不带 filter 或 filter_properties |
 | notion.rows | rows 响应，必须 results 数组、has_more:false、未截断且无 next_cursor；超过容量不可声称完整 |

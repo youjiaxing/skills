@@ -22,7 +22,7 @@ function input() {
   const schema = { '任务': { type: 'title' }, '个人状态': { type: 'status' }, '来源标识': { type: 'text' }, '来源状态': { type: 'text' }, '来源链接': { type: 'url' }, '迭代': { type: 'text' }, '人工备注': { type: 'text' }, '截止时间': { type: 'date' }, '计算字段': { type: 'formula' } };
   return {
     action: 'sync-plan', autoCompleteOnTbEnd: false,
-    identity: envelope({ userId: me, name: '示例甲', accessCode: 'credential-sentinel' }),
+    identity: { userId: me, name: '示例甲' },
     notion: {
       schema: envelope({ id: config.notionDataSourceId, text: `<data-source-state>${JSON.stringify({ url: config.notionDataSourceId, schema })}</data-source-state>` }),
       request: { mode: 'rows', data_source_url: config.notionDataSourceId, limit: 100 },
@@ -132,7 +132,10 @@ test('binding, policy, Notion schema and incomplete or filtered inventory fail b
   const { root, hub } = fixture(t);
   const original = readJson(root, 'state.json');
   const mutations = [
-    b => { b.identity = envelope({ userId: fresh, name: '示例乙' }); },
+    b => { b.identity = { userId: fresh, name: '示例乙' }; },
+    b => { b.identity = envelope({ userId: me, name: '示例甲' }); },
+    b => { b.identity = { userId: me, name: '示例甲', accessCode: 'credential-sentinel' }; },
+    b => { b.identity = { userId: me, name: ' ' }; },
     b => { b.autoCompleteOnTbEnd = true; },
     b => { b.notion.schema = envelope({ id: 'wrong', text: '<data-source-state>{}</data-source-state>' }); },
     b => { b.notion.schema = envelope({ id: config.notionDataSourceId, text: `<data-source-state>${JSON.stringify({ url: config.notionDataSourceId, schema: {} })}</data-source-state>` }); },

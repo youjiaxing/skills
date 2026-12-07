@@ -111,8 +111,16 @@ function mappedRows(batches, label, errors, projectScoped = false) {
   return rows;
 }
 
+// 身份只核对 userId 与姓名；GetUsersMe 原始响应含 accessCode 等认证信息，不应进入批量输入文件。
+function identityInput(identity) {
+  if (!identity || typeof identity !== 'object' || Array.isArray(identity)) throw new Error('identity 须为 {userId, name}');
+  const extra = Object.keys(identity).filter(key => key !== 'userId' && key !== 'name');
+  if (extra.length) throw new Error('identity 只接受 {userId, name}，不要传入 GetUsersMe 原始响应或其他字段');
+  return identity;
+}
+
 export function prepareSyncInput(input, config, entries) {
-  const identity = mcpJson(input.identity);
+  const identity = identityInput(input.identity);
   if (identity.userId !== config.tbUserId || typeof identity.name !== 'string' || !identity.name.trim()) throw new Error('TB 身份与绑定不符或姓名未核实');
   if (typeof input.autoCompleteOnTbEnd !== 'boolean' || input.autoCompleteOnTbEnd !== (config.autoCompleteOnTbEnd === true)) throw new Error('同步策略与配置不符');
   const inventory = notionInventory(input.notion, config);
