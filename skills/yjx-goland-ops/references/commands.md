@@ -55,7 +55,9 @@ node <entry> task reopen --task LOCAL-00189 --project <project> ...
 
 `--use-current-branches` 与 `--branch` 互斥。它不新建、不切换、不拉取分支，把项目内每个已注册 Git 仓（含注册为 VCS 根的子模块）的当前分支登记为任务分支（`mode: use-current-branches`）。没有仓库时以 `NO_VCS_REPOSITORY` 拒绝，存在非 Git 仓时以 `UNSUPPORTED_VCS` 拒绝；任一仓处于游离 HEAD 时以 `DETACHED_HEAD` 拒绝，处于合并或变基中间状态时以 `REPOSITORY_STATE` 拒绝；IDE 记录的分支与磁盘 HEAD 不一致（外部刚切换、IDE 尚未刷新）时以 `IDE_VCS_STALE` 拒绝，稍后重试，持续不一致时先激活 GoLand 窗口让其刷新。这些拒绝都发生在创建任务之前。结果的 `upstream` 由本地 git 计算各分支相对上游的 `ahead`/`behind`，基于上次 fetch 的远端引用；比较失败只标为 `upstream: null`，不改变任务结果；`attempt show` 回放的缓存结果不含该字段。
 
-`run stop` 只发起一次软停止。程序不处理该信号时会话持续为 `stopping`，进程照常运行；此时再次 `run stop`（或在 IDE 中再点 Stop）会被平台升级为强制结束。仅在任务明确授权强制结束时这样做，否则保留会话、报告进程仍在运行并交由用户决定。
+`run stop` 只发起一次软停止。Windows 上软停止是 Ctrl+C；若进程继承了“忽略 Ctrl+C”标记（会话 `ignoreCtrlC: true`）且 5 秒后仍在运行，桥接自动补发不可忽略的 Ctrl+Break，结果带 `stopSignal: "ctrl-break"`，程序照常走优雅关闭。程序仍不处理时会话持续为 `stopping`，进程照常运行；此时再次 `run stop`（或在 IDE 中再点 Stop）会被平台升级为强制结束。仅在任务明确授权强制结束时这样做，否则保留会话、报告进程仍在运行并交由用户决定。
+
+该标记由启动者传给子进程：GoLand 本身带标记时，它启动的所有服务都会忽略 IDE 的 Stop。桥接每次处理请求前检查 GoLand 自身标记并就地清除，结果见 `doctor` 与 `run status` 的 `ide.ctrlC`（`ignored` 为清除后状态，`repaired: true` 表示本次清除过）；清除只影响之后启动的服务，已在运行的会话仍看各自的 `ignoreCtrlC`。会话的 `pid` 是服务进程 PID，进程已终止时为 null。
 
 示例的 `...` 表示重复提供已选定的 launcher/profile 参数，不是实际传入的参数。配置选择器接受完整精确名称或返回的 ID，session 标识绑定 IDE 实例与运行句柄。会话已终止时日志仍可能可读，但只限 IDE 尚保留的控制台缓冲；游标绑定实例、会话与已读内容指纹，缓冲缩短、替换或换会话会报告 gap。输出受行数及字符数限制。
 

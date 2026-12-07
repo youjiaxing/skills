@@ -19,6 +19,7 @@ Windows、macOS、Linux 有各自的发现和启动路径；实际平台验收�
 - 部分实现使用 IntelliJ 内部 API，包括进程停止、配置克隆、控制台 delegate 和变量展示文本提取。升级 GoLand 后必须重跑真实 IDE 验收；API 不支持时报告具体能力缺口，不自动改走 MCP、进程强杀或任意脚本执行。
 - ideScript 的 Groovy 类加载器看不到 Git4Idea 等 VCS 插件类（`import git4idea.*` 编译失败，`Class.forName('com.intellij.dvcs.repo.VcsRepositoryManager')` 也找不到）；需要时经 `VcsTaskHandler` 实例的类加载器反射取得。`VcsTaskHandler.getCurrentTasks()` 会跳过游离 HEAD 的仓，且在 Git 分支同步开启时只返回一组分支，不能用来枚举全部仓库。`Repository.update()` 禁止在 EDT 调用。
 - 2026.2.2.1 的 `LocalTask.removeBranch` 实测会追加而非删除分支记录；修正任务分支须用 `setBranches` 整体写入，且写后回读。
+- Windows 进程参数 `ConsoleFlags` 第 0 位表示忽略 Ctrl+C，并由子进程继承；IntelliJ 软停止发送 Ctrl+C，因此 GoLand 若由带该位的进程（如部分 Agent 终端）拉起，经 IDE 启动的服务都会卡在停止中。桥接经 JNA 读 PEB（x64：PEB+0x20 → ProcessParameters，+0x18 → ConsoleFlags）检测，用 `SetConsoleCtrlHandler(NULL, FALSE)` 清除 IDE 自身标记；已运行的服务通过独立 PowerShell 附加其控制台发送 Ctrl+Break 兜底。
 - project.save 返回不代表独立事务提交。复制和更新需要回读，并通过重开项目测试持久化；正常保存可能包含其他设置。
 
 ## 验证入口
@@ -38,6 +39,8 @@ node --test skills/yjx-goland-ops/tests/transport.test.mjs
 静态文档检查只证明链接、格式和打包一致性，不证明 Agent 必然按提示正确操作。维护只测试关键协议、持久化、凭据、并发和重试等功能，不编写模拟用户/助手对话。
 
 ## 当前验收
+
+2026-12-07，同一业务项目验证 Ctrl+C 标记处理：人为给 GoLand 置位后直接启动的服务继承 `ignoreCtrlC: true`；随后 `run status` 返回 `ide.ctrlC` 为 `{ignored: false, repaired: true}`，对该服务 `run stop` 约 9 秒以 `stopSignal: "ctrl-break"`、退出码 0 停止并走完优雅关闭；再经 `run start` 启动的服务 `ignoreCtrlC: false`。
 
 2026-12-07，同一环境验证 `task create --use-current-branches`：在三仓分别位于 `release_3.7.1`/`develop_3.7.1` 时创建临时任务，回读为活动任务、0 条原始分支、3 条按仓不同的任务分支，`upstream` 正确给出 ahead/behind；对该任务执行带 `--confirm-local-merge` 的合并以 `TASK_BRANCHES_MISSING` 拒绝；随后 `task switch` 切回另一绑定已有分支的任务、`task close` 关闭临时任务均成功，Git 分支与工作区未变。以上实测针对首版实现；独立评审后改为枚举全部仓库并增加游离 HEAD、中间状态和 IDE 未刷新等拒绝。修订版在同一项目复测：三仓位于同名功能分支时创建成功、映射与 0 条原始分支正确，无上游分支时 `upstream` 标为无法比较且不影响结果；将一仓切为游离 HEAD 后，首次调用因 IDE 尚未感知而以 `IDE_VCS_STALE` 拒绝，约 3 秒后以 `DETACHED_HEAD` 拒绝，两次均未创建任务。`REPOSITORY_STATE` 与 `UNSUPPORTED_VCS` 拒绝路径未实测。
 

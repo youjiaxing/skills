@@ -226,6 +226,53 @@ def confirmPersistence = { p, settings ->
 def callIf = { Object object, String method, Object fallback ->
     object.metaClass.respondsTo(object, method) ? object."$method"() : fallback
 }
+// Windows 进程参数中的“忽略 Ctrl+C”位会被子进程继承。IDE 若由已设置该位的进程拉起，
+// 它启动的服务就收不到停止按钮发出的 Ctrl+C，会一直停在 stopping。
+def windows = com.intellij.openapi.util.SystemInfo.isWindows
+def ctrlCIgnored = { Long pid ->
+    if (!windows || pid == null) return null
+    def k32 = com.sun.jna.NativeLibrary.getInstance('kernel32')
+    def ntdll = com.sun.jna.NativeLibrary.getInstance('ntdll')
+    def handle = k32.getFunction('OpenProcess').invoke(com.sun.jna.Pointer, [0x0410, false, pid as int] as Object[])
+    if (handle == null) return null
+    try {
+        def basic = new com.sun.jna.Memory(48)
+        if (ntdll.getFunction('NtQueryInformationProcess').invokeInt([handle, 0, basic, 48, null] as Object[]) != 0) return null
+        def read = { long address, int size ->
+            def buffer = new com.sun.jna.Memory(size)
+            k32.getFunction('ReadProcessMemory').invokeInt([handle, new com.sun.jna.Pointer(address), buffer, size as long, null] as Object[]) ? buffer : null
+        }
+        // PEB+0x20 为 ProcessParameters，其 +0x18 为 ConsoleFlags（x64）
+        def parameters = read(basic.getLong(8) + 0x20, 8)?.getLong(0)
+        def flags = parameters ? read(parameters + 0x18, 4)?.getInt(0) : null
+        flags == null ? null : (flags & 1) == 1
+    } catch (Throwable ignored) { null }
+    finally { k32.getFunction('CloseHandle').invokeInt([handle] as Object[]) }
+}
+// 恢复 IDE 自身的 Ctrl+C 处理，使之后启动的运行配置不再继承忽略位；已在运行的进程不受影响
+def ctrlCGuard = { ->
+    if (!windows) return null
+    long self = ProcessHandle.current().pid()
+    def before = ctrlCIgnored(self)
+    if (before != true) return [ignored: before, repaired: false]
+    com.sun.jna.NativeLibrary.getInstance('kernel32').getFunction('SetConsoleCtrlHandler').invokeInt([null, false] as Object[])
+    [ignored: ctrlCIgnored(self), repaired: true]
+}
+// 由独立 PowerShell 进程附着目标控制台发送 Ctrl+Break（不可被忽略），避免 IDE 自身挂到服务控制台
+def sendCtrlBreak = { long pid ->
+    def script = '''$s = '[DllImport("kernel32.dll")] public static extern bool FreeConsole(); [DllImport("kernel32.dll")] public static extern bool AttachConsole(uint p); [DllImport("kernel32.dll")] public static extern bool GenerateConsoleCtrlEvent(uint e, uint g);'
+$k = Add-Type -MemberDefinition $s -Name K -Namespace W -PassThru
+[void]$k::FreeConsole()
+if (-not $k::AttachConsole(TARGET_PID)) { exit 2 }
+[void]$k::GenerateConsoleCtrlEvent(1, 0)'''.replace('TARGET_PID', pid.toString())
+    def encoded = script.getBytes('UTF-16LE').encodeBase64().toString()
+    def process = new ProcessBuilder('powershell.exe', '-NoProfile', '-NonInteractive', '-EncodedCommand', encoded)
+            .redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
+    app.executeOnPooledThread({ if (!process.waitFor(20, TimeUnit.SECONDS)) process.destroyForcibly() } as Runnable)
+}
+def handlerPid = { handler ->
+    try { callIf(handler, 'getProcess', null)?.pid() } catch (Throwable ignored) { null }
+}
 def sdkInfo = { configuration ->
     if (configuration.type.id != 'GoApplicationRunConfiguration') return [state: 'unsupported']
     try {
@@ -309,11 +356,13 @@ def runSessions = { p ->
 }
 def runInfo = { entry ->
     def h = entry.handler
+    def pid = h.processTerminated ? null : handlerPid(h)
     [
         session: entry.token, name: entry.descriptor.displayName, executor: entry.executors,
         configurations: entry.configurations.collect { [id: it.uniqueID, name: it.name] },
         state: h.processTerminated ? 'stopped' : (h.processTerminating ? 'stopping' : 'running'),
         exitCode: h.exitCode, executionId: entry.descriptor.executionId,
+        pid: pid, ignoreCtrlC: ctrlCIgnored(pid),
     ]
 }
 def chooseRun = { p ->
@@ -707,6 +756,7 @@ def execute = {
         def project = req.project ? ProjectManager.getInstance().openProjects.find { samePath(it.basePath, req.project) } : null
         def dialogs = java.awt.Window.windows.findAll { it.visible && it instanceof javax.swing.JDialog }.collect { [title: it.title, modal: it.modal] }
         finish([outcome: 'ok', profile: PathManager.configPath, pid: ProcessHandle.current().pid(), version: com.intellij.openapi.application.ApplicationInfo.getInstance().fullVersion,
+                ctrlC: record.ctrlC,
                 bridgeAvailable: true, projectOpen: project != null, initialized: project?.initialized,
                 indexing: project ? DumbService.getInstance(project).isDumb() : null, dialogs: dialogs,
                 trust: project ? com.intellij.ide.impl.TrustedProjects.getTrustedState(project).toString() : 'project-not-open',
@@ -861,7 +911,7 @@ def execute = {
         if (args.session) sessions = sessions.findAll { it.token == args.session }
         if (args.config) { def settings = selectedConfig(p); sessions = sessions.findAll { it.configurations.any { it.uniqueID == settings.uniqueID } } }
         finish([outcome: 'ok',
-                ide: [pid: ProcessHandle.current().pid(), profile: new File(PathManager.configPath).canonicalPath],
+                ide: [pid: ProcessHandle.current().pid(), profile: new File(PathManager.configPath).canonicalPath, ctrlC: record.ctrlC],
                 project: [path: new File(p.basePath).canonicalPath, name: p.name],
                 sessions: sessions.collect { runInfo(it) },
                 pending: registry.busy.values().findAll { it.busyKey?.startsWith(p.basePath + '\n') }.collect { [requestId: it.id, phase: it.phase] }]); return
@@ -875,10 +925,19 @@ def execute = {
         if (operation == 'run.restart') checkConfiguration(settings)
         acquire(configKey(p, settings))
         record.dispatched = true
+        def stopPid = handlerPid(entry.handler)
+        record.stopDispatchedAt = now()
         ExecutionManagerImpl.stopProcess(entry.descriptor)
         watch {
+            // IDE 的软停止只发 Ctrl+C；目标进程忽略 Ctrl+C 时补发一次 Ctrl+Break，仍走服务自身的优雅关闭
+            if (!entry.handler.processTerminated && !record.ctrlBreakSent && stopPid != null &&
+                    now() - record.stopDispatchedAt > 5000 && ctrlCIgnored(stopPid) == true) {
+                record.ctrlBreakSent = true
+                sendCtrlBreak(stopPid)
+            }
             if (!entry.handler.processTerminated) return null
-            if (operation == 'run.stop') return [outcome: 'ok', state: 'stopped', session: entry.token, exitCode: entry.handler.exitCode]
+            def fallback = record.ctrlBreakSent ? [stopSignal: 'ctrl-break'] : [:]
+            if (operation == 'run.stop') return [outcome: 'ok', state: 'stopped', session: entry.token, exitCode: entry.handler.exitCode] + fallback
             // Stop exactly this handler before launching; native restart may stop incompatible sessions.
             record.previousSessionStopped = true
             if (record.restartStartEntered) return [outcome: 'unknown', code: 'RESTART_START_UNCONFIRMED', previousSessionState: 'stopped']
@@ -1327,6 +1386,7 @@ breakpointAction = { p ->
 def run = {
     try {
         record.modality = com.intellij.openapi.application.ModalityState.current()
+        try { record.ctrlC = ctrlCGuard() } catch (Throwable t) { record.ctrlC = [error: t.toString()] }
         execute()
     }
     catch (Throwable t) { failRequest(t) }
