@@ -10,6 +10,7 @@ description: >-
 
 | 当前任务 | 开工前读取 |
 | --- | --- |
+| 规划分镜手法、挑选运镜/漫符/转场，或决定静帧/代码/AI 视频分工 | [手法与技术选型路由](references/technique-selection.md) |
 | 配音、试音、演唱混剪或调按次计费生图接口 | [配音与生图接口规范](references/assets-and-tts.md) |
 | 设计或生成 AI 视频镜头（图生视频、首尾帧控制或编写视频提示词） | [视频生成与图生视频提示词规范](references/video-generation-prompting.md) |
 | 拆镜、换景、多人站位、换姿势或修合成接缝 | [分镜与连戏](references/shot-continuity.md) |
