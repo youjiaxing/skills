@@ -30,7 +30,7 @@ disable-model-invocation: true
 ### Phase 1：范围与基线
 
 1. **Project Context**：加载适用项目规则，定位 owner repository / package 及 workspace 配置并在该上下文执行命令。
-2. **Contract**：从 spec、ticket 或已同意对话确认行为边界、责任归属与兼容性义务。输入为 tracker 工单编号或链接时，按项目 tracker 解析目标、读取正文与相关决策，并以标题和链接（本地工单用路径）说明对象；无法读取或目标不唯一时先澄清。材料已完整且身份明确时直接开始。区分 `需求`、`事实`、`决策`、`推断`，实施前解决关键歧义。
+2. **Contract**：从 spec、ticket 或已同意对话确认行为边界、责任归属与兼容性义务。输入为 tracker 工单编号或链接时，按项目 tracker 解析目标、读取正文与相关决策，并以标题和链接（本地工单用路径）说明对象；工单明确引用具有规范效力的规格文档时，同步读取相关条款与跨票约束并作为 Phase 4 评审依据；无法读取或目标不唯一时先澄清。材料已完整且身份明确时直接开始。区分 `需求`、`事实`、`决策`、`推断`，实施前解决关键歧义。
 3. **Lightweight Pre-flight**：确定非交互、有边界的构建与验证命令，避免在 pre-flight 跑耗时全量套件。
 4. **Review Baseline**：编辑前记录起始 commit 及已有 staged / unstaged / untracked 变更；保留已有工作并在共编文件内与本任务改动严格区分。
 5. **Branch Baseline**：从 `AGENTS.md` 或交付文档读取分支命名规则。有效分支直接沿用；detached checkout 或项目要求 feature branch 时先建合规分支（使用仓库前缀，否则回退 `agent/<agent-id>/<task-slug>`，不假设 `codex/` 通用）。

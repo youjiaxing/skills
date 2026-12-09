@@ -11,3 +11,9 @@ README 将本技能标为 Local 看板体系向 GitHub Issues 的独立扩展，
 - 上游写入者需确认目标仓库、读完整 PR body、先评论再关闭等修正，不移植为只读看板的写入职责。
 
 本次当前能力对应评估无新增吸收项，未改运行规则、未访问或修改真实 Issues。没有可信旧评估版本，不能把首次评估说成历史增量已全部吸收。
+
+## 2026-12-09 上游增量核查
+
+对照 [mattpocock/skills 的本次增量](https://github.com/mattpocock/skills/compare/4ae2317ddb22b046e26455e4f9c9b3aaaf62212d...9169c92c5e536f285f006f878095963b4afc675e)，范围为 `skills/engineering/setup-matt-pocock-skills/` 的 GitHub 模板及本地看板关系约束。
+
+[9d775f4](https://github.com/mattpocock/skills/commit/9d775f407fb793553675fbe2c12749c89263825d) 直接查询 map 的子票，再按开放、无负责人及无阻塞筛选。此为 Wayfinder 选票查询。本地看板根据原生 parent/blockedBy 归类并显示结果，保留只读和不代替项目选票的边界；不引入正文关系兜底。无新增吸收项。

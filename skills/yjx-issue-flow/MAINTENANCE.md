@@ -61,3 +61,9 @@
 - [ ] **指针优先交接**：`worker-contract.md` 通过上下文指针传递 issue 与文档位置，不要求复制粘贴整篇 issue 正文。
 - [ ] **单一真源与阶段门禁**：`SKILL.md` 四个阶段均具备可核验的 `*Completion Criterion*`，且与 `references/` 之间无大段重复条文。
 - [ ] **协调续接与交还**：Phase 3 可到达续接规则；规则覆盖等待、交付后的协调待办、超时续等、人工门禁及能力限制，未把派发成功或 worker 回合结束当成整体完成。
+
+## 2026-12-09 上游增量核查
+
+对照 [mattpocock/skills 的本次增量](https://github.com/mattpocock/skills/compare/4ae2317ddb22b046e26455e4f9c9b3aaaf62212d...9169c92c5e536f285f006f878095963b4afc675e)，范围为 `skills/engineering/implement-spec/` 全目录差异及本地父级验收、受限宿主与远程交付规则。
+
+保留独立 worker、双轨集成、必要独立评审和项目控制的远程交付。上游新增由子代理承担全部实施与调试、改写集成 PR 正文及公开评论评审报告。项目有明确的集成 PR 交付要求时可借鉴 [改写正文并保留 closing references](https://github.com/mattpocock/skills/commit/bc50b96)，现有主流程主要做父级验收和 tracker 收尾。默认公开评审全文会扩大写入职责及可见范围，本轮不建议通用化。

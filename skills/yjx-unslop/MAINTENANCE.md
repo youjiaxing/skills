@@ -52,3 +52,20 @@
 
 - 2026-11-23：代码审核网页报告连续三次被用户指出看不懂（凑数背景句、规范建议不说现象也不给代码）。各轮均实际加载了本技能，但正文由报告脚本的固定 7 栏模板决定，验收只核对栏目齐全，纠正后只改了栏目标签。据此在[报告组织](references/reports.md)增加“模板生成的条目”一节；对应模板修改在 Vikingar `vk-code-review-patrol` 完成。
 - 2026-12-07：用户指出 Agent 输出一次给人的信息过多，并澄清所谓渐进式披露主要是信息密度问题。原规则主要防过稀（删复述、合并同义），只要求拆开同时包办不同问题的段落，没有管同一段塞入的新判断数量、新术语出场方式和查证信息位置；`yjx-grill` 讨论回复的背景引用块就曾把多个技能、规则、日期和行号挤在一起。经 `yjx-grill` 对齐，用户选择只管段落内密度、不限制一次回复的议题数量；据此扩展第 2 节拆段条件，在第 3 节增加密度规则，第 4 节检查与停止条件加入密度，描述改为以信息密度开头并增加“读不动”触发。`yjx-grill`、`yjx-retro` 只按注册名引用本技能（未安装时不阻塞），不复制规则；`yjx-retro` 建议模板的“问题”字段同步改为判断在前、证据后置。未引入字数、段落数或条目数上限。仅做静态检查，未验证模型行为。
+
+## 2026-12-09 社区来源与历史参考核查
+
+核对 [humanlayer/skills](https://github.com/humanlayer/skills/commit/4d69d20f6e9b57b4fcf0d501ccfb1be961f0f329)（默认分支 `main`）：与上次记录提交相同，`show-me/SKILL.md` 无增量；历史取得路径与旧许可链（S1）仍保持待核实。
+
+同步核对上表 20 个社区参考仓库（21 个引用路径）、历史记录中的 2 个 ADHD 概念源，以及 1 个归档迁移目标仓库。全程静态读取，不运行上游代码或全仓审计大仓：
+
+- **有固定旧 ref 的 11 处引用**：全部 blob 与原记录一致。其中 8 仓头未前进（`poteto/noodle@82d2921`、`petar-djukic/writing-skills@854ccaf`、`op7418/Humanizer-zh@f4518a8`、`UCL-ERL/skills@9d50603`、`kmmbvnr/nabokov@e6f98ce`、`brycehamrick/editorial-skills@4043b96`、`stephenturner/skill-deslop@a906154`、`theclaymethod/unslop@0f4a07f`）；3 仓头前进但引用文件未变（`fabricioctelles/skills@f4721a6`、`EveryInc/compound-writing@90f043c`、`richiehakim/agent_skills@30929f6`）。
+- **源仓归档迁移**：`petar-djukic/writing-skills` 已归档并在 README 指明迁至 [`petar-djukic/agent-skills`](https://github.com/petar-djukic/agent-skills/blob/dfe0464f9d20484cb0fc38201bc6d7597194c087/.claude/skills/reverse-outline/SKILL.md#L133-L143)（`main@dfe0464`，直接对照正文仅新增“作者确认前不把提议主旨写入原稿”，本地已有覆盖）。
+- **无固定旧 ref 的 9 处引用 + 2 个 ADHD 历史源**：本轮建立当前固定对照点（不倒推历史版本）：`backnotprop/pstack@16c0dd4`、`bmad-code-org/BMAD-METHOD@5b9138e`、`phuryn/work-humanizer@0a90657`、`jaal/claude-code-skills@5d10ede`、`marketingskills/plain-language-editor@35e2ad3`、`pbakaus/impeccable@1dee322`、`mgifford/accessibility-skills@4c19269`、`n8n-io/n8n@5a89133`（默认分支 `master`）、`Max-Levitskiy/skills@8fb1f70`、`ayghri/i-have-adhd@e32d020`、`panda850819/i-have-adhd-zh-tw@e0dede3`（后者自述为前者非官方繁中衍生）。
+
+吸收结果（同日经用户批准落地文档，均仅静态核对，未做模型行为验证）：
+
+- **已吸收 U1：多语言与有意混排原样保护。** `Max-Levitskiy/skills` 在 [`8fb1f70`](https://github.com/Max-Levitskiy/skills/commit/8fb1f70074bf8ecac18fa3d6943598936ecd58b3) 明确改写时保留各段原语言、原引语、有意混排及地区写法/称呼。已在 [SKILL.md](SKILL.md) 第 4 节既有保护句中补上该条件（除非用户要求翻译或统一），不引入词表或多代理。
+- **已吸收 U2：网页空状态区分真实成因与可用下一步。** 参考 [Impeccable clarify.md](https://github.com/pbakaus/impeccable/blob/1dee3224098ee67f3fb3f36e5369e24de62900f4/.agents/skills/impeccable/reference/clarify.md#L55-L65) 与 [n8n content-design](https://github.com/n8n-io/n8n/blob/5a8913351145b7ad43ff9c2dfe824227003f3691/.agents/skills/content-design/SKILL.md#L218-L236)，已在 [报告组织](references/reports.md) 的状态规则补充：仅在成因可判定时区分尚无记录、筛选无结果、无权限与读取失败并给出真实可用动作，不凭空白猜测或自造控件。
+- **已吸收 U3：报告链接文字脱离上下文仍可辨认去向。** 参考 [mgifford/accessibility-skills](https://github.com/mgifford/accessibility-skills/blob/4c192697c00ed36f2f08c0c91fd56af3f1aa865c/skills/content-design/SKILL.md#L58-L69)，已在 [报告组织](references/reports.md)“按需展开与线性阅读”补上该判据，避免多个无区分的“查看详情”，不扩成通用 WCAG 审计。
+- **已有覆盖与保留边界：** `plain-language-editor` 的读者后果表述、`richiehakim/deslop` 的长任务重交代指代及 ADHD 两源的行动前置均已由现有规则承接；继续拒绝固定缩减比例、一屏/五项硬上限、标点禁令、强制采访与多代理评分。

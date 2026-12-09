@@ -69,3 +69,9 @@
 - 上游基线、最近核查和实际吸收可区分，引用和许可保持可访问。
 
 遵循仓库 [Skill Verification](../../AGENTS.md#skill-verification)：静态文档审阅、一致性、包装和链接检查，不创建或运行模拟会话行为测试。静态检查不证明模型会稳定产生预期行为；实际收益由后续真实任务观察。
+
+## 2026-12-09 上游增量核查
+
+对照 [mattpocock/skills 的本次增量](https://github.com/mattpocock/skills/compare/4ae2317ddb22b046e26455e4f9c9b3aaaf62212d...9169c92c5e536f285f006f878095963b4afc675e)，范围为 `skills/engineering/prototype/` 全目录差异及本地分支选择和引用。
+
+[328fd0e](https://github.com/mattpocock/skills/commit/328fd0e646d0e2dc2dc3ed9cbee6d88bf99be9c7) 删除入口对产物的重复描述，让 Agent 按问题读取分支文件。本地 [SKILL.md](SKILL.md) 已要求按视觉、逻辑或组合问题读取对应参考，入口保留本地沿用/重构、组合问题及验证深度的分流价值。两份上游分支正文无增量，无需新增规则。

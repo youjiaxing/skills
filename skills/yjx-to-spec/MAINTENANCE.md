@@ -84,3 +84,9 @@ Use these examples to review the runtime instructions and available artifacts un
 仓库/词汇/ADR 调查、规格发布、决策与验收依据、保留有决策价值的原型片段均已有覆盖。保留就绪门禁、领域化契约、多规格 ownership、正式目标身份和并发写入边界；不恢复固定长 user stories、最高/唯一测试 seam、普遍额外审批或默认 ready-for-agent。没有发现需要新增的上游能力，未吸收运行规则变更。
 
 此处建立当前能力评估版本，不补造最初参考提交；仅静态文档对照，未发布规格或验证模型执行效果。
+
+## 2026-12-09 上游增量核查
+
+对照 [mattpocock/skills 的本次增量](https://github.com/mattpocock/skills/compare/4ae2317ddb22b046e26455e4f9c9b3aaaf62212d...9169c92c5e536f285f006f878095963b4afc675e)，范围为 `skills/engineering/to-spec/` 全目录和当前本地来源说明。
+
+目录无变更。上次确认的规格收录、就绪判断和正式目标身份没有对应上游增量，未重新评估历史全量能力。

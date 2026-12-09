@@ -51,6 +51,29 @@
 
 未对应现有本地 skill 的有价值候选保留证据与待定状态；对应关系确认后，后续评估与决策转入目标 skill 的维护记录，并在此保留指针。
 
+### 2026-12-09 定时检查
+
+本次由宿主定时任务显式调用，宿主提供了本仓库项目级技能入口，仓库根与入口归属一致。记录以下固定默认分支的实际检查结果。
+
+| 来源 | 上次扫描 → 本次固定目标 | 扫描范围与结果 |
+| --- | --- | --- |
+| mattpocock/skills | [`4ae2317ddb22b046e26455e4f9c9b3aaaf62212d` → `9169c92c5e536f285f006f878095963b4afc675e`](https://github.com/mattpocock/skills/compare/4ae2317ddb22b046e26455e4f9c9b3aaaf62212d...9169c92c5e536f285f006f878095963b4afc675e) | 默认分支 `main`。45 个可达增量提交，复核全仓路径变动、提交标题、相关 changesets 与重点技能正文。新增实验技能 perfect-docs，删除 teach 下已无引用的词汇表模板，未见已映射技能整体删除或改名。 |
+| Panniantong/Agent-Reach | [`c70ae6da5d39bc90e09ad2ae0575ccc89f31e284` → `8d9ecc1f5521fe7d223cde782aaa4005695e2671`](https://github.com/Panniantong/Agent-Reach/compare/c70ae6da5d39bc90e09ad2ae0575ccc89f31e284...8d9ecc1f5521fe7d223cde782aaa4005695e2671) | 默认分支 `main`。5 个增量提交，查全仓变更清单及与视频相关的入口、MCP 分流与短链处理。未审计其余渠道、会话与浏览器启动实现。 |
+| humanlayer/skills | [`4d69d20f6e9b57b4fcf0d501ccfb1be961f0f329`](https://github.com/humanlayer/skills/commit/4d69d20f6e9b57b4fcf0d501ccfb1be961f0f329)，前后相同 | 默认分支 `main`。核对上次扫描提交与 show-me 正文指纹，无增量。 |
+| bangtutorial/bang-motion | [`c1aa65e921c970d858705fcb4a53a8294d1a4131`](https://github.com/bangtutorial/bang-motion/commit/c1aa65e921c970d858705fcb4a53a8294d1a4131)，前后相同 | 默认分支 `main`。固定目标与安装基线一致，无增量。未验收动画行为。 |
+| `yjx-retro` 6 个知识参考源（5 条谱系） | 各自 2026-11-22 固定基线 → 2026-12-09 默认分支头（见目标维护记录） | 首次增量核查：`EveryInc/compound-engineering-plugin`、`pskoett/pskoett-ai-skills`、`makenotion/claude-code-notion-plugin`、`open-gsd/gsd-core`（默认分支 `next`）有增量；`pskoett/self-improving-agent`（`master`）与 `softaworks/agent-toolkit` 无增量。详见 [retro 维护记录](../../../skills/yjx-retro/references/maintenance.md)。 |
+| `yjx-unslop` 20 个社区参考源 + 2 个 ADHD 历史源 + 1 个归档迁入仓 | 11 处固定旧 ref 原样对照，其余首次建立当前对照点 | 11 处固定引用 blob 均无内容变化（3 仓头前进）；`petar-djukic/writing-skills` 已归档迁至 `petar-djukic/agent-skills`。对无旧 ref 项只建当前对照，不倒推历史增量；大仓仅查指定技能路径。详见 [unslop 维护记录](../../../skills/yjx-unslop/MAINTENANCE.md)。 |
+| `yjx-comic-video` 6 个外部方法参考源 | 各自 2026-11-16 / 11-24 固定基线 → 2026-12-09 `main` 头 | 首次增量核查：`heygen-com/hyperframes` 与 `zenstory-ai/drama-skills` 在引用技能路径有实质增量；`openmontage`、`inference-sh/skills` 仓头前进但引用路径未变；`animation-principles`、`video-prompting-skill` 无增量。详见 [comic-video 来源记录](../../../skills/yjx-comic-video/references/sources.md)。 |
+
+重点路径的评估进度与吸收状态记入各本地维护记录：同日经用户批准落地纯文档改进 [implement 的 I2](../../../skills/yjx-implement/MAINTENANCE.md)、[to-tickets 的 T3](../../../skills/yjx-to-tickets/MAINTENANCE.md)、[retro 的 R1](../../../skills/yjx-retro/references/maintenance.md)、[unslop 的 U1–U3](../../../skills/yjx-unslop/MAINTENANCE.md)、[comic-video 的 C1–C2](../../../skills/yjx-comic-video/references/sources.md)（均仅静态验证）；[video-course 的 V2](../../../skills/yjx-video-course/MAINTENANCE.md) 涉及脚本重定向策略，仍保留为待决定。[issue-flow](../../../skills/yjx-issue-flow/MAINTENANCE.md) 记录 implement-spec 的三项变化与保留边界。其余已有映射路径的评估结果见对应记录。
+
+相邻路径轻量扫描结果：
+
+- [handoff 增加生成时间并要求行动前复核状态](https://github.com/mattpocock/skills/commit/4536c43243015826ff5a107fa6379f3f2419ae6c)，本地 [yjx-save-context](../../../skills/yjx-save-context/SKILL.md) 已记录保存时间和可变状态，并要求执行前重新检查。
+- [perfect-docs](https://github.com/mattpocock/skills/blob/9169c92c5e536f285f006f878095963b4afc675e/skills/in-progress/perfect-docs/SKILL.md) 为库文档站提供按概念依赖组织教程、按使用方式提供可运行快速开始、验证源码示例等做法。当前未找到以库文档站为职责的现有技能，通用表达规则仅评估相关部分，本轮不提新增入口或导入整套 CI 门禁。
+- chief-of-staff 将环境改动收窄到实际摩擦后的建议；本地分工由 [yjx-retro](../../../skills/yjx-retro/SKILL.md)、[yjx-save-context](../../../skills/yjx-save-context/SKILL.md) 及现有委派规则承接。software-factory 的变化集中于术语与示例。以上仅做相关机制对照。
+- `writing-for-agents/` 全目录与上次 Matt 目标相同。domain-modeling 调整多语境词汇表与 ADR 演进策略，沿用项目自身知识和决策文档规则，不把软件目录结构、固定格式或删旧 ADR 作为通用要求。
+
 ## 维护验证
 
 使用静态文档审阅、YAML 解析、入口与链接检查、现有全局链接扫描及 Skills CLI 默认发现核验。核查默认过滤和显式发现时使用只列出能力，不执行安装。

@@ -17,3 +17,9 @@ README 演进映射将本技能及 `yjx-local-kanban` 对应到 Matt 的 Local t
 ## 已有覆盖与边界
 
 保留 `+resolved-v1`、Status 主完成真源和既有纪律迁移。远端可达性检查、平台创建标签、Git 初始化和领域文档命名仍由原 setup/项目管理，不复制到本地后处理。T1 已落地文档，验证限于静态审阅、一致性和链接检查；未运行项目 setup 或模型行为测试，未改看板脚本。后续比较固定版本之后的相关变化，T1 不再作为待采用项。
+
+## 2026-12-09 上游增量核查
+
+对照 [mattpocock/skills 的本次增量](https://github.com/mattpocock/skills/compare/4ae2317ddb22b046e26455e4f9c9b3aaaf62212d...9169c92c5e536f285f006f878095963b4afc675e)，范围为 `skills/engineering/setup-matt-pocock-skills/` 全目录差异及本地 Local setup 职责。
+
+上游仅修改 setup 入口与 GitHub tracker 模板，Local 模板、triage 映射正文均无增量。多词汇表改按业务边界判断，GitLab 增加 MR 指针，均超出本技能已有 Local 后处理职责。继续兼容合法省略 triage 文件的配置。

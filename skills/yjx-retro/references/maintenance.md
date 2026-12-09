@@ -22,3 +22,18 @@
 - **职责分开**：知识正文不进 `retro-ledger`，其 schema、TTL 与计数职责保持不变。
 
 后续比较从上述固定版本与路径开始，分别记录已评估范围和实际吸收结果。来源迁移、规则变化或出现反证时重新核对相关取舍；本记录不表示持续跟踪了上游最新版本。
+
+## 2026-12-09 上游增量核查
+
+沿用上述 6 个固定参考源（5 条谱系），核实实际默认分支与当前头提交，对指定路径与相邻复盘/知识维护入口做静态增量核查：
+
+| 来源（默认分支） | 固定基线 → 本次目标 | 核查范围与结果 |
+| --- | --- | --- |
+| `EveryInc/compound-engineering-plugin`（`main`） | [`58d1a83` → `ae7c28d`](https://github.com/EveryInc/compound-engineering-plugin/compare/58d1a83d9207c96c9fb4934589b8b5967849dfdb...ae7c28d916447db080e7ad173e8a5778ac4eb39a) | 28 提交。原指定 `refresh/classify.md` 与 `schema.yaml` 无变化；精读 `ce-compound` 的 `form.md`、`assembly.md`、`worth-audit.md` 增量，轻扫 `ce-retro` 会话发现与 `compound.yaml` 配置迁移。 |
+| `pskoett/pskoett-ai-skills`（`main`） | [`878b0e4` → `6866b6d`](https://github.com/pskoett/pskoett-ai-skills/compare/878b0e48bca74849c6219815882e75e60cfa2b72...6866b6dec2b41772adb9ccc28fa6211f91cd2246) | 5 提交。原指定 `context-maintenance.md` 无变化；精读 `learning-aggregator --deep` 来源迁移与去重，同谱系另核对 `self-improving-agent`（`master`，`e958afb` 无增量）。 |
+| `makenotion/claude-code-notion-plugin`（`main`） | [`016c74f` → `8d1057e`](https://github.com/makenotion/claude-code-notion-plugin/compare/016c74ffc568920a385186fb9d2d9d2801e0be09...8d1057e90ecb0cc69e2ac48b1680093b3dbe7f6f) | 2 提交。精读 `knowledge-capture/SKILL.md` 差异，冲突保留机制未变；新增工具权限检查与保存后页面展示，属 Notion 写入入口，本地不采用。 |
+| `softaworks/agent-toolkit`（`main`） | [`3027f20`](https://github.com/softaworks/agent-toolkit/blob/3027f20f3181758385a1bb8c022d4041dfb4de84/skills/lesson-learned/SKILL.md)，无增量 | 复核 `lesson-learned/SKILL.md`，实际差异与正向经验要求已有覆盖。 |
+| `open-gsd/gsd-core`（`next`） | [`3087de3` → `faed5d9`](https://github.com/open-gsd/gsd-core/compare/3087de34ddccc5b2e32008bab9fc0a937fb6e724...faed5d916c4b076035483eda3408cf07bf48f7a1) | 245 提交（裸树补全路径对照）。精读 `extract-learnings.md` 及 `src/learnings.cts` 变更；四分类与来源归因未变，其余为工作区初始化与运行机制调整，无待吸收项。 |
+
+- **已吸收 R1：知识升格为护栏时的迁移顺序。** EveryInc 在 [form.md](https://github.com/EveryInc/compound-engineering-plugin/blob/ae7c28d916447db080e7ad173e8a5778ac4eb39a/skills/ce-compound/references/form.md#L31-L41) 与 [assembly.md](https://github.com/EveryInc/compound-engineering-plugin/blob/ae7c28d916447db080e7ad173e8a5778ac4eb39a/skills/ce-compound/references/assembly.md#L25-L29) 明确：当已有笔记对应的教训在后续独立工作中复发，先落地更强护栏并验证覆盖原情境后，才缩减旧笔记中的重复规则，同时保留实测事实、被拒方案与后继指针。同日经用户批准，已补入 [knowledge-capture.md](knowledge-capture.md)“修订传播与后续使用”，排除同一事件重复记录或前提已失效的情形，不改现有授权与台账职责。仅静态核对。
+- **已有覆盖与保留边界：** `ce-retro` 的桌面/独立 Antigravity 会话发现与 `compound.yaml` 配置迁移、pskoett 的聚合器置信分级与独立存储、Notion 页面展示及 GSD 自身上下文封装，均不引入或超出本技能职责。本次仅静态核查，未在真实复发任务验证效果。
