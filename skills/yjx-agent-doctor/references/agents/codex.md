@@ -25,6 +25,27 @@ Multi-agent 需要同时满足模型/协议声明、运行时 feature 和会话�
 
 新环境尚无失败记录时，先按[案例索引](../cases/index.md)定位待核查的工具模式和通信路径。字段与历史案例相同只说明值得核查，不能证明当前版本或服务组合不兼容；当前schema明确拒绝的配置则可作为静态问题证据。
 
+### 旧会话沿用历史 provider
+
+恢复旧会话后，请求端点与当前登录方式或宿主设置不符时，分别核对宿主实例、凭据类型和原生会话的 provider。宿主显示内置 Codex、凭据类型为 `chatgpt`，都不能证明旧会话已经迁到 `openai`。先关联同一原生线程的 `thread/resume` 请求与响应，读取响应中的 `modelProvider`，再与 rollout 首行 `session_meta.model_provider`、会话数据库目标行的 `model_provider`、该 provider 的端点配置及实际请求地址交叉核对。
+
+2026-12-09 在 Codex CLI `0.174.0`、T3 Code `0.1.15-nightly.20261206.5838` 上实测：内置 Codex 实例恢复旧线程时没有传 provider 覆盖，运行时沿用历史 `custom`；直接登录状态未改变这一绑定。单独在 `thread/resume` 传入 `modelProvider: "openai"` 被运行时拒绝，错误为不能在恢复时更改线程的 model provider。此结论只覆盖该组合；版本或宿主恢复参数变化时重新核对，优先采用当前版本支持的迁移接口。
+
+该组合的保留历史修复使用固定入口 [codex-thread-provider.py](../../scripts/codex-thread-provider.py)，复用已验证的检查与迁移流程。脚本从本机 T3 数据库定位当前原生线程，检查目标空闲和最后一次卸载日志；迁移仅支持已验证的 Codex CLI `0.174.0`、`custom`→`openai`，不改变模型、不发送消息或模型请求。其他版本先核查当前支持的迁移接口。
+
+```text
+python "<技能目录>/scripts/codex-thread-provider.py" inspect --thread-id "<T3会话ID>"
+python "<技能目录>/scripts/codex-thread-provider.py" migrate --thread-id "<T3会话ID>" --codex-cli "<宿主实际使用的原生Codex可执行文件绝对路径>"
+python "<技能目录>/scripts/codex-thread-provider.py" verify --thread-id "<T3会话ID>" --codex-cli "<同一可执行文件>" --backup "<迁移返回的备份目录>"
+python "<技能目录>/scripts/codex-thread-provider.py" restore --thread-id "<T3会话ID>" --backup "<迁移返回的备份目录>"
+```
+
+先按当前宿主发现技能目录和实际 CLI 路径。配置目录默认读取 `CODEX_HOME`、`T3CODE_HOME` 或用户目录，可用 `--codex-home`、`--t3-home` 显式指定；只用于目标所在的本机环境。`inspect` 为只读检查；执行 `migrate` 或 `restore` 须已有对应修复授权。迁移先保留备份，再仅同步修正当前 rollout 与数据库目标行，保留线程 ID、其他元数据、正文及分页历史的 `history_base`。重复迁移已为 `openai` 的线程只返回现状。
+
+文件与数据库不具备跨介质的崩溃原子性。脚本先完整发布备份，再修改目标：发布前中断时目标尚未改动，可重跑 `migrate`；完整备份已发布且与未改动的目标完全一致时会复用。若中断造成两处 provider 不一致，先用该备份 `restore` 恢复。备份损坏、绑定改变或历史新增时拒绝以旧内容覆盖，返回具体阻塞。`verify` 比对原有继承历史，允许后续追加新轮次，但不将本地校验当作模型可用性验证。
+
+验收同时检查持久化与实际执行：用同一读取接口比对迁移前后的完整继承历史，再让宿主按原流程恢复并完成一次限定为无工具、无业务操作的模型回复。本次原有 15 轮、583 项历史的内容哈希一致，T3 恢复响应返回 `openai`，验证回合正常完成。隔离副本的两个全新进程恢复也均返回 `openai`；这不代表所有版本都可沿用同一持久化修正方法。
+
 ## 工具参数格式
 
 当错误类似 `tool exec invoked with incompatible payload`，先定位实际声明的工具及其输入契约：
