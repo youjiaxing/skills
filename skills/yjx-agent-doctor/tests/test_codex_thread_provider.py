@@ -115,6 +115,23 @@ class MigrationTests(unittest.TestCase):
         with self.assertRaises(repair.RepairError): self.task.migrate()
         self.assertFalse(self.backup.exists())
 
+    def test_queued_message_is_preserved_while_unloaded_thread_is_migrated(self):
+        with database(self.t3 / 'userdata/statev2.sqlite') as db:
+            db.execute('INSERT INTO orchestration_v2_projection_runs VALUES(?,?)', (THREAD, 'queued'))
+        self.assertEqual(self.task.migrate()['status'], 'migrated')
+        with database(self.t3 / 'userdata/statev2.sqlite') as db:
+            rows = db.execute('SELECT thread_id,status FROM orchestration_v2_projection_runs').fetchall()
+        self.assertEqual(rows, [(THREAD, 'queued')])
+
+    def test_guard_serializes_persisted_run_starts(self):
+        with self.task.guard(NATIVE):
+            connection = sqlite3.connect(self.t3 / 'userdata/statev2.sqlite', timeout=0.01)
+            try:
+                with self.assertRaises(sqlite3.OperationalError):
+                    connection.execute('BEGIN IMMEDIATE')
+            finally:
+                connection.close()
+
     def test_loaded_thread_cannot_use_old_close_evidence(self):
         self.event('thread/resume', '2026-12-09T00:02:00.000Z')
         with self.assertRaises(repair.RepairError): self.task.migrate()

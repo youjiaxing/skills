@@ -20,7 +20,8 @@ import uuid
 
 
 SUPPORTED_CLI = "0.174.0"
-ACTIVE_RUNS = ("preparing", "queued", "starting", "running", "waiting")
+# Queued messages do not hold a native session; preserve them under the T3 write lock.
+ACTIVE_RUNS = ("preparing", "starting", "running", "waiting")
 
 
 class RepairError(Exception):
