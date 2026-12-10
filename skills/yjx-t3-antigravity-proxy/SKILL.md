@@ -50,7 +50,7 @@ description: 管理 T3 Code 的 Antigravity ACP 上下文封顶代理（macOS �
   - 已实机验证边界：2026-12-01 在 T3 Code 新开 Antigravity 会话中实测确认，该标志不会被宿主下发的 `session/set_mode` 覆盖，且可穿透至原生 `invoke_subagent`（子代理执行 `run_command` 与读取工作区外文件均在 1–2 秒内放行，未再出现 60 秒权限超时）；交互式 `ask_question` 弹窗行为未在自动化探针中单独触发。
 - 隔离存储环境桥接：当上游环境启用 `AGY_ACP_FORCE_FILE_STORAGE`（如 `1` / `true`）且未显式设置 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` 时，代理会在拉起上游子进程（含 ACP 会话与 `acp --login`、`usage --json` 等透传命令）时自动补传 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`，兼容 Antigravity CLI 1.5.16+ 对个人账号文件存储标志的改名；若显式传入了 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`（如 `0`），则保持原值不覆盖。
 
-原生窗口未知时仅暴露上游原始模型 ID，不根据默认封顶猜测并创建档位；收到可靠的实时 `usage_update.size` 后，自动向当前代理进程中受影响的会话发布适用变体，无需新建会话。刷新保留当前模型、变体选择与其他配置；失败时保留待刷新状态，在后续实时用量通知或配置操作结束时重试。已有会话的持久化档位选择会为恢复连续性保留。
+原生窗口未知时仅暴露上游原始模型 ID，不根据默认封顶猜测并创建档位；收到可靠的实时 `usage_update.size` 后，自动向当前代理进程中受影响的会话发布适用变体，无需新建会话。刷新保留当前模型、变体选择与其他配置；失败时保留待刷新状态，在后续实时用量通知或配置操作结束时重试。已有会话的持久化档位选择会为恢复连续性保留；`session/resume` 时若上游当前模型与已保存的 `baseId` 不一致（例如 Antigravity 用全局 `last_selected_agent_model` 覆盖成 Neon），代理会在把结果返回给 T3 之前，把上游模型改回已保存的基础模型，避免界面仍显示 Hydrogen 变体、实际推理却跑成 Neon。
 
 完成条件：`config.json` 可通过 `node scripts/agy-proxy.mjs --status` 解析并回显预期参数。
 

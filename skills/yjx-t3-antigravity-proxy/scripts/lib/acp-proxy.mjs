@@ -264,6 +264,30 @@ export function createAcpProxySession(opts) {
     session.catalogDirty = true;
   }
 
+  function readUpstreamCurrentModelId(setup) {
+    if (!setup || typeof setup !== 'object') return null;
+    const options = configOptionsFromSetup(setup);
+    const modelOpt = options?.find((item) => item && (item.id === 'model' || item.category === 'model'));
+    const value = modelOpt?.currentValue ?? setup.models?.currentModelId ?? null;
+    return typeof value === 'string' && value.trim() ? value : null;
+  }
+
+  function applyUpstreamCurrentModel(setup, modelId) {
+    if (!setup || typeof setup !== 'object' || !modelId) return setup;
+    const clone = { ...setup };
+    if (Array.isArray(setup.configOptions)) {
+      clone.configOptions = setup.configOptions.map((opt) => (
+        opt && (opt.id === 'model' || opt.category === 'model')
+          ? { ...opt, currentValue: modelId }
+          : opt
+      ));
+    }
+    if (setup.models && typeof setup.models === 'object') {
+      clone.models = { ...setup.models, currentModelId: modelId };
+    }
+    return clone;
+  }
+
   function syncConfigValue(session, configId, value) {
     if (value === null || value === undefined || !session.rawConfigOptions) return;
     const option = session.rawConfigOptions.find((item) => item.id === configId
@@ -824,7 +848,41 @@ export function createAcpProxySession(opts) {
         }
 
         rememberSetup(session, resp.result);
-        const rewritten = await rewriteSetupObject(resp.result, session, persisted);
+        let setupForClient = resp.result;
+        if (persisted?.baseId) {
+          const upstreamCurrent = readUpstreamCurrentModelId(resp.result);
+          if (upstreamCurrent !== persisted.baseId) {
+            session.inModelSwitch = true;
+            try {
+              const restoreMethod = Array.isArray(resp.result.configOptions)
+                ? 'session/set_config_option'
+                : 'session/set_model';
+              const restoreParams = restoreMethod === 'session/set_model'
+                ? { sessionId: session.sessionId, modelId: persisted.baseId }
+                : { sessionId: session.sessionId, configId: 'model', value: persisted.baseId };
+              const restoreResp = await sendInternalRequest(restoreMethod, restoreParams);
+              if (restoreResp.error) {
+                logError(`Failed restoring persisted model ${persisted.baseId} on resume of ${session.sessionId}: ${restoreResp.error.message || JSON.stringify(restoreResp.error)}`);
+              } else {
+                const restoreResult = restoreResp.result && typeof restoreResp.result === 'object'
+                  ? restoreResp.result
+                  : {};
+                rememberSetup(session, restoreResult);
+                setupForClient = applyUpstreamCurrentModel({
+                  ...resp.result,
+                  ...restoreResult,
+                  configOptions: restoreResult.configOptions ?? resp.result.configOptions,
+                  models: restoreResult.models ?? resp.result.models,
+                }, persisted.baseId);
+              }
+            } catch (err) {
+              logError(`Failed restoring persisted model ${persisted.baseId} on resume of ${session.sessionId}: ${err?.message || err}`);
+            } finally {
+              session.inModelSwitch = false;
+            }
+          }
+        }
+        const rewritten = await rewriteSetupObject(setupForClient, session, persisted);
         if (persisted) {
           session.variantId = persisted.variantId;
           session.baseId = persisted.baseId;

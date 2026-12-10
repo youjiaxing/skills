@@ -686,6 +686,105 @@ describe('acp-proxy protocol gating and variant management', () => {
     const conflictResp = await h3.waitForClientMessage((m) => m.id === 2);
     assert.equal(conflictResp.error.code, -32000);
   });
+
+  it('re-applies the persisted base model when resume reports a different upstream current', async () => {
+    const installDir = await makeTempDir();
+    await publishVariantAlias(installDir, {
+      variantId: 'gemini-4-hydrogen-384k',
+      baseId: 'gemini-4-hydrogen',
+      capTokens: 384000,
+      isNativeMax: false,
+    });
+    const hydrogenOption = {
+      id: 'model',
+      type: 'select',
+      currentValue: 'gemini-4-hydrogen',
+      options: [
+        { value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
+        { value: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+      ],
+    };
+    const h1 = createHarness({
+      installDir,
+      onUpstreamMessage: (msg, proxy) => {
+        if (msg.method === 'initialize') {
+          proxy.handleUpstreamMessage(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } }));
+        } else if (msg.method === 'session/new') {
+          proxy.handleUpstreamMessage(JSON.stringify({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: { sessionId: 'sess-restore', configOptions: [hydrogenOption] },
+          }));
+        } else if (msg.method === 'session/set_model') {
+          proxy.handleUpstreamMessage(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }));
+        }
+      },
+    });
+    await h1.sendFromClient({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1 } });
+    await h1.waitForClientMessage((m) => m.id === 1);
+    await h1.sendFromClient({ jsonrpc: '2.0', id: 2, method: 'session/new', params: {} });
+    await h1.waitForClientMessage((m) => m.id === 2);
+    await h1.sendFromClient({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'session/set_model',
+      params: { sessionId: 'sess-restore', modelId: 'gemini-4-hydrogen-384k' },
+    });
+    await h1.waitForClientMessage((m) => m.id === 3);
+
+    const restored = [];
+    const h2 = createHarness({
+      installDir,
+      onUpstreamMessage: (msg, proxy) => {
+        if (msg.method === 'initialize') {
+          proxy.handleUpstreamMessage(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1 } }));
+        } else if (msg.method === 'session/resume') {
+          proxy.handleUpstreamMessage(JSON.stringify({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: {
+              sessionId: 'sess-restore',
+              configOptions: [{
+                id: 'model',
+                type: 'select',
+                currentValue: 'gemini-4-neon-high',
+                options: [
+                  { value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
+                  { value: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+                ],
+              }],
+            },
+          }));
+        } else if (msg.method === 'session/set_config_option') {
+          restored.push(msg);
+          proxy.handleUpstreamMessage(JSON.stringify({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: {
+              configOptions: [{
+                id: 'model',
+                type: 'select',
+                currentValue: 'gemini-4-hydrogen',
+                options: [
+                  { value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
+                  { value: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+                ],
+              }],
+            },
+          }));
+        }
+      },
+    });
+    await h2.sendFromClient({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1 } });
+    await h2.waitForClientMessage((m) => m.id === 1);
+    await h2.sendFromClient({ jsonrpc: '2.0', id: 2, method: 'session/resume', params: { sessionId: 'sess-restore' } });
+    const resumeResp = await h2.waitForClientMessage((m) => m.id === 2);
+    assert.equal(restored.length, 1);
+    assert.equal(restored[0].params.configId, 'model');
+    assert.equal(restored[0].params.value, 'gemini-4-hydrogen');
+    assert.equal(resumeResp.result.configOptions[0].currentValue, 'gemini-4-hydrogen-384k');
+    assert.equal(h2.proxy.getState().sessions.get('sess-restore').baseId, 'gemini-4-hydrogen');
+  });
 });
 
 describe('acp-proxy replay isolation, native-max bypass, pre-turn /compact, and cancel', () => {
