@@ -98,3 +98,9 @@ Use these examples for static semantic review of the instructions and available 
 完整来源读取、单会话垂直切片、真实阻塞 DAG、wide-refactor 的 expand/migrate/contract 或集成分支、拆分批准、父级关系及有价值的原型片段均已覆盖。保留跨票不变量、执行者能力判断、项目关系协议与幂等发布恢复；不把上游“work the frontier”移植为发布后自动实施。没有发现需要新增的上游能力，未吸收运行规则变更。
 
 此处建立当前能力评估版本，不补造最初参考提交；仅静态文档对照，未创建或修改工单、未验证模型执行效果。
+
+## 2026-12-09 上游增量核查
+
+对照 [mattpocock/skills 的本次增量](https://github.com/mattpocock/skills/compare/4ae2317ddb22b046e26455e4f9c9b3aaaf62212d...9169c92c5e536f285f006f878095963b4afc675e)，范围为 `skills/engineering/to-tickets/` 全目录差异及本地发布与两种模板。
+
+- **已吸收 T3：远程工单显示已核实的父项标题。** 上游 [9223538](https://github.com/mattpocock/skills/commit/9223538ac5d57e33b35e5a5198168c59b12f7fa4) 在父项引用前加标题，[255351f](https://github.com/mattpocock/skills/commit/255351f0a1d3a3a1b6fcf87200c1110f5e8c5777) 明确无父项时省略节。省略条件本地已有；同日经用户批准，已在 [Remote Issue 正文模板](SKILL.md#remote-issue-正文模板) 将 `## Parent` 占位更新为“已核实父项标题 + 稳定链接”，并注明仅作展示、原生关系与稳定链接仍为真源。仅静态核对。

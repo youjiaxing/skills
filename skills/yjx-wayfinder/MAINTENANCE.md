@@ -107,3 +107,10 @@ Before modifying or reviewing this skill, verify that the proposed changes satis
 轻量 map、按名链接、fog/frontier、research/prototype/grilling/task 及局部读取/回写已覆盖。保留仅实例化无阻塞 frontier、同账号会话 claim 区分、研究分支的真实回收能力、失效决策保留身份与历史，以及最终综合交付；不恢复固定 100K 上下文、默认 push 研究分支、不经核实删票或额外实施授权。没有发现需要新增的上游能力，未吸收运行规则变更。
 
 此处建立当前能力评估版本，不补造最初参考提交；仅静态文档对照，未修改 tracker 或验证模型执行效果。
+
+## 2026-12-09 上游增量核查
+
+对照 [mattpocock/skills 的本次增量](https://github.com/mattpocock/skills/compare/4ae2317ddb22b046e26455e4f9c9b3aaaf62212d...9169c92c5e536f285f006f878095963b4afc675e)，范围为 `skills/engineering/wayfinder/` 及 `setup-matt-pocock-skills/issue-tracker-github.md` 的增量，并核对本地原型分流与 tracker 入口。
+
+- [e007eb3](https://github.com/mattpocock/skills/commit/e007eb33b5fe650cfbadfac8568a49e453a6204a) 将软件原型细节留给 `prototype`。本地已委托对应原型技能，仍需保留非软件草图/大纲、用户确认和实施授权边界。
+- [9d775f4](https://github.com/mattpocock/skills/commit/9d775f407fb793553675fbe2c12749c89263825d) 明确 GitHub map 优先直接查子票。本地已有按 map 关系与真实 blocker 选票，并委托项目 tracker 核对数据。该命令可由采用对应 GitHub 协议的项目使用，不写进跨 tracker 的入口或放宽本地 GitHub 原生关系约束。无待吸收项。

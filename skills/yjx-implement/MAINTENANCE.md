@@ -170,3 +170,10 @@ Check the changed runtime text against these questions; use the scenarios to exp
 - **权限内自主执行检查：** Phase 3 Bounded Verification 明确在已建立的工作区与授权范围内直接运行可执行的编译、测试与验证命令，不把可安全运行的检查留给用户代跑。
 - **失败与阻塞客观直报：** Phase 3 与 Phase 5 在检查失败或远程交付受阻时，直接输出失败位置（`file:line` 或命令）、已观察到的报错信息、已确认原因（若未知则明确标明未知）及最小修复或下一步可恢复动作。
 - **交付报告结果先行：** Phase 5 交付报告首行直接呈现已完成的可观察功能结果、立即可运行的验证入口与交付终态，省略按时间顺序复述的过程流水账与首尾客套。同时修正第 3 节维护检查中与中英混排正文失实的纯英文检查项。
+
+## 2026-12-09 上游增量核查
+
+对照 [mattpocock/skills 的本次增量](https://github.com/mattpocock/skills/compare/4ae2317ddb22b046e26455e4f9c9b3aaaf62212d...9169c92c5e536f285f006f878095963b4afc675e)，范围为 `skills/engineering/implement/` 与相邻 `code-review/SKILL.md` 的变更，核对本地 Contract、评审基线及交付门禁。
+
+- **已吸收 I2：读取工单指向的正式规格。** [f56eded](https://github.com/mattpocock/skills/commit/f56ededbf47d58775d2f18985744a6b0b7b06cb9) 要求取工单时同时获取关联规格。同日经用户批准，已在 [Phase 1 Contract](SKILL.md#phase-1范围与基线) 补充：工单明确引用具有规范效力的规格文档时，同步读取相关条款与跨票约束并作为 Phase 4 评审依据；无法读取时按现有歧义分支处理。仅静态核对，未做模型行为验证。
+- 保留先完成独立审查再进入提交的本地门禁。上游扩大评审到未提交及未跟踪改动，本地 Phase 4 已要求覆盖全部待交付改动；不改变提交顺序。

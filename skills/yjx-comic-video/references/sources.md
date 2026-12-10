@@ -54,3 +54,22 @@
 本文与相邻参考为针对本流程重述的方法总结，没有复制整个上游 Skill 或组件源码。以后复制/改编实质文档、代码或素材时，在副本保留对应版权、许可证和必要 NOTICE，并标记修改；字体、第三方依赖与服务内容按各自条款处理。
 
 更换上游版本时只重查影响当前方法的部分，先验证再更新来源记录。实际发生的错误和用户反馈写回负责该行为的一处文档或组件，链接其他使用处；保留未验证事项，不以增加文档数量作为完成标准。
+
+## 2026-12-09 上游增量核查
+
+核对上述 6 个外部来源默认分支（均为 `main`）与固定基线的增量，重点核查已引用技能及相邻参考路径（静态对照，未升级本机 HyperFrames CLI 0.9.53 或运行渲染实测）：
+
+| 来源 | 固定基线 → 本次目标 | 核查范围与结果 |
+| --- | --- | --- |
+| `heygen-com/hyperframes` | [`9f85cf0` → `9beead7`](https://github.com/heygen-com/hyperframes/compare/9f85cf0a252b25dcf70b08c3c0bbbaebb4cbff92...9beead7f56b447f1f12812cc89e50d39a8367e3a) | 扫描 `skills/` 顶层结构（新增 `figma`、`slideshow`，原引用入口均保留）与 `skills/hyperframes/SKILL.md`、`media-use/references/media-treatments.md` 增量提交，未审计全仓引擎代码与全部注册表组件。 |
+| `zenstory-ai/drama-skills` | [`37232f6` → `028d869`](https://github.com/zenstory-ai/drama-skills/compare/37232f6d22e174c36e321d2e3a1a3ae871e7d602...028d8698c5ce18d66dba4d6e975fa82fb294869e) | 精查 `skills/short-drama-storyboard/` 增量提交（4e8be04、74d8ccd、5f90e37、19ea837 等）；其余改动主要为脚本正则收紧、可移植性重构、文案润色及新增外部视频模型方言。 |
+| `dylantarre/animation-principles` | [`8359713`](https://github.com/dylantarre/animation-principles/commit/83597134ba8ff59838270f94d7ac7282ffa3b54d)，无增量 | 默认分支头与固定提交相同。 |
+| `Square-Zero-Labs/video-prompting-skill` | [`79ecf65`](https://github.com/Square-Zero-Labs/video-prompting-skill/commit/79ecf65e696733670850cc3fe15e0c844e47bdeb)，无增量 | 默认分支头与固定提交相同。 |
+| `openmontageinc/openmontage` | [`2e003e6` → `4b5c6d9`](https://github.com/openmontageinc/openmontage/compare/2e003e65fa99a0f329478a2c1cdcf26bc481933a...4b5c6d96a37d0e271737e51ba7e1ec4627eb5957) | 2 提交，仅修改 Python 工具脚本与测试；原参考 `grok-media`、`seedance-2-5/reference/techniques.md` 无变更。 |
+| `inference-sh/skills` | [`13ccb5e` → `7d428d0`](https://github.com/inference-sh/skills/compare/13ccb5ea05deaa3ff9c8ba5c78d1e37756cc14b5...7d428d0d24983303e0e5e8be5101278511701aee) | 1 提交，仅修改 `sdk/building-apps/SKILL.md`；原参考 `image-to-video` 与 `video-prompting-guide` 无变更。 |
+
+吸收结果与边界：
+
+- **已吸收 C1：HyperFrames 嵌套图层显隐统一用 `autoAlpha` 而非 `visibility`。** 上游 [`ea2acd0`](https://github.com/heygen-com/hyperframes/commit/ea2acd0) 指出在嵌套图层上使用 `visibility` 补间会导致倒回跳帧后内层残留可见。同日经用户批准，已补入 [hyperframes-workflow.md](hyperframes-workflow.md)“可独立跳帧的动画”；规则基于 GSAP 行为、不依赖升级本地 CLI 0.9.53。仅静态核对，未运行渲染实测。
+- **已吸收 C2：换机位大朝向的首帧显式写出陈设左右顺序与画外排除。** `drama-skills` 在 [`4e8be04`](https://github.com/zenstory-ai/drama-skills/commit/4e8be04) 给出小样本实测（每法 4 张）：按本镜机位写明可见陈设的从左到右顺序与机位身后/画外陈设后，灯位与门位错位显著下降（但管不住模型多画家具，仍需对照场景图复核）。同日经用户批准，已按有边界提示词技巧补入 [shot-continuity.md](shot-continuity.md)。仅静态核对。
+- **待核实与保留边界：** HyperFrames [`b217470`](https://github.com/heygen-com/hyperframes/commit/b217470) 建议设计前运行 `hyperframes doctor --json` 预检 FFmpeg/FFprobe，但本地参考固定在 CLI 0.9.53，须先核实本地 CLI 版本是否支持该命令后再决定是否写入。[`d08fe46`](https://github.com/heygen-com/hyperframes/commit/d08fe46) 提出对纯代码绘制帧先渲染时间窗为 clip 再以 `muted <video>` 施加统一颗粒/暗角着色器，当前仅在确需与实拍统一着色时按需参考。HyperFrames 的遥测/使用上报（`7f54fde`）、云渲染与账号流程，以及 `drama-skills` 的脚本门禁体系与新模型全套方言均不引入。

@@ -131,7 +131,7 @@ Spec: <canonical source reference, if present>
 
 ```markdown
 ## Parent
-<Link to parent issue/spec if applicable, otherwise omit>
+<Verified parent title + stable link if applicable, otherwise omit; title is display-only, native relation/link stays authoritative>
 
 ## What to build
 <End-to-end behavior and necessary rationale, or the bounded outcome defined above.>
