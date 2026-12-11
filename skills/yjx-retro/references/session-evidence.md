@@ -11,7 +11,7 @@
 
 在 `~/.codex` 或 `~/.t3` 等宿主数据目录下检索全局配置或提示词引用时，精确指定目标配置文件（如 `~/.codex/AGENTS.md`）或显式排除 `sessions/`、`log/`、`userdata/`、`visualizations/` 等运行时大目录，避免无过滤全目录扫描历史会话日志。
 
-开始读取时固定本次目标任务的起点与截止点，记录文件路径与行号范围或稳定消息 ID（如 T3 `T3:pos=<n>` / `itemId` 或 JSONL `F1:L<n>` / `ordinal`）。截止点为本次复盘调用前，之后追加的内容不纳入被复盘任务；同一会话重复复盘时，起点为预检定位到的上一次本 skill 调用 ordinal（`rangeStartOrdinal`），首次复盘为会话开头。按需补读起点之前的区段时，只读取与待核实问题对应的那一段。
+开始读取时按 [SKILL.md 第 1 节](../SKILL.md) 固定复盘起点与截止点，记录文件路径与行号范围或稳定消息 ID（如 T3 `T3:pos=<n>` / `itemId` 或 JSONL `F1:L<n>` / `ordinal`）。截止点为本次复盘调用前。预检返回的 `rangeStartOrdinal` 是候选起点，以用户指定范围及已核验的覆盖记录为准。
 
 所有属于目标任务的子代理及其后续委派均先检查精简证据，再按疑点回查原文；成功返回和零失败不免除基础检查。脚本依据显式子线程关系或配对的原生派发返回建立关联候选，任务归属、是否属于重试、执行质量及主代理采用是否合理由模型判断。普通消息中出现工具名称不构成子代理关系。缺少对应宿主的结构化关联、日志或必要区段时，使用宿主只读入口补取或报告缺口，不以返回摘要代替内部过程。
 
@@ -26,7 +26,7 @@
 预检的 `relatedSessions` 返回目标、祖先及其直接结构邻居的候选数量、边界、少量预览与完整枚举命令；预览明确标出截取，不表示完整清单或正文覆盖。需要独立关系清单或用户要求完整回溯时运行：
 
 ```bash
-node "<skill-dir>/scripts/extract-session-evidence.mjs" --session-id "<thread-id>" --relations-only --relation-scope closure --until-time "<fixed-cutoff-ISO>" --format json --output "<temp-retro-relations.json>"
+node "<skill-dir>/scripts/extract-session-evidence.mjs" --session-id "<thread-id>" --relations-only --relation-scope closure --until-time "<fixed-cutoff-ISO>" --format json --output "<temp-dir>/retro-relations.json"
 ```
 
 `closure` 递归展开祖先、side chat、fork、宿主子代理与结构回传关系；`direct` 保持轻量候选清单。脚本只读取关系元数据及必要的结构条目，保留来源定位、创建/回传时间、继承边界和无法确定的状态，不用关键词判定任务归属。非 T3 来源或缺少宿主关系时报告能力缺口，改用宿主只读入口补齐。
@@ -37,14 +37,14 @@ node "<skill-dir>/scripts/extract-session-evidence.mjs" --session-id "<thread-id
 
 结构回合并只能证明特定来源 Run 区段；`thread-send` 等语义回传需回查发送调用和接收原文，不能从标题引用推定已合并，也不能以缺少结构回传断言从未回传。消息投影只保存接收侧位置，发送侧序号未能还原时保留候选并明确标出根线程截止未验证，不能把较晚时间窗内的消息自动判为截止前已发送。关系链未闭合、时间不明、源记录缺失或事后更新时标出缺口。
 
-覆盖至少分三步记录：**关系已发现、索引已生成、模型已审阅**；逐线程标明最后实际审阅位置。既有审阅证据可访问且来源区段未变时复用，新增消息或不确定继承边界只定点回查。不建立全局覆盖缓存；脚本从不将候选清单或索引标为完成复盘。
+覆盖按**关系发现、索引生成、原文审阅**三步记录。交付完整回溯前，逐线程核对实际审阅的起止位置、相关子代理的结果或缺口，以及排除理由。既有审阅证据可访问且来源未变时复用，新增消息或不确定的继承边界定点回查。
 
 ## 分段读取与覆盖
 
 对本机 T3 Code 会话（SQLite）或 Codex 本地会话（JSONL），取证子代理优先运行本技能内置的确定性提取脚本生成结构化证据索引，避免手写解析器或发起十几轮 `t3_thread_read` 分页调用。脚本自动完成跨 Provider / 跨文件 `ordinal` 校验、`compaction` / `handoff` / `freshContext` / `providerThreadId` 上下文分段切分、多定时器触发（`scheduled` 自动 / `scheduled-manual` 手动试跑）与真人输入分离及各定时器工具经济性聚合、逐轮工具统计与按轮工具调用列表（时间、工具、命令摘要、退出码、输出规模）、Skill 注入与文件读写区分、T3 用户消息中的 `$skill` 引用候选（调用还是提及由模型判断）、非零/失败工具调用索引及判定依据、`subagent` 子线程条目与失败计数、`t3-citation://` 引用批注自动解码，以及剥离系统包装后的完整真人输入原文与前置回复定位：
 
 ```bash
-node "<skill-dir>/scripts/extract-session-evidence.mjs" --session-id "<thread-or-session-id>" --since-ordinal "<range-start-ordinal>" --format md --output "<temp-evidence-index.md>"
+node "<skill-dir>/scripts/extract-session-evidence.mjs" --session-id "<thread-or-session-id>" --since-ordinal "<range-start-ordinal>" --format md --output "<temp-dir>/retro-evidence-index.md"
 ```
 
 复盘当前会话时可省略 `--session-id`（脚本默认依次读取环境变量 `$T3CODE_THREAD_ID`、`$CODEX_THREAD_ID`），或直接传 `"$T3CODE_THREAD_ID"` 避免手敲 UUID 失误；复盘指定子线程或外部会话时再显式传入目标 ID。首次复盘省略 `--since-ordinal`。`--since-ordinal <n>` 只保留 ordinal 不小于 `n` 的记录（会话身份仍从起点之前读取），可与 `--until-ordinal <n>` 组合固定两端。
@@ -52,7 +52,7 @@ node "<skill-dir>/scripts/extract-session-evidence.mjs" --session-id "<thread-or
 完整提取会附带逐子线程的精简证据索引；主会话已有上下文、仅缺子代理过程时，使用同一入口的 `--subagents-only`，避免重新输出主会话正文：
 
 ```bash
-node "<skill-dir>/scripts/extract-session-evidence.mjs" --session-id "<parent-thread-id>" --since-ordinal "<range-start-ordinal>" --until-ordinal "<parent-cutoff-ordinal>" --until-time "<retro-call-ISO-time>" --subagents-only --format md --output "<temp-child-evidence.md>"
+node "<skill-dir>/scripts/extract-session-evidence.mjs" --session-id "<parent-thread-id>" --since-ordinal "<range-start-ordinal>" --until-ordinal "<parent-cutoff-ordinal>" --until-time "<retro-call-ISO-time>" --subagents-only --format md --output "<temp-dir>/retro-child-evidence.md"
 ```
 
 `--since-time`（含起点）与 `--until-time`（不含截止点）限定跨线程索引的时间范围；优先传入已核实的复盘调用时间。未传时间时，脚本尝试从父范围的首条事件与截止 ordinal 之后的首条事件推导；无法定位后者时，只索引至父范围最后事件并提示并发执行覆盖可能不足，需补充 `--until-time`。未指定截止范围时固定本次提取开始时间，不能据此声称已排除本轮复盘。预检的 `subagentEvidenceRequired` 只提醒检查关联候选，不表示子代理已完成复盘。时间缺失、截止后更新的可变 T3 载荷和无法还原的历史状态均记录为缺口，不读取其事后结果充当前时证据。
@@ -64,12 +64,11 @@ node "<skill-dir>/scripts/extract-session-evidence.mjs" --session-id "<parent-th
 ```bash
 node "<skill-dir>/scripts/extract-session-evidence.mjs" --session-id "<thread-id>" --item-id "<turn-item-id-1>" [--item-id "<turn-item-id-2>" ...]
 node "<skill-dir>/scripts/extract-session-evidence.mjs" --session-id "<child-thread-id>" --format md
-node "<skill-dir>/scripts/extract-session-evidence.mjs" --cleanup "<temp-evidence-index.md>"
 ```
 
 若目标记录属于显式 JSONL 文件列表或其他非标准格式，可通过 `--file <path>`、`--until-ordinal <n>` 或先检查记录实际格式再按消息顺序分段提取。
 
-基于提取出的完整真人输入与定位索引，围绕疑点回查特定行号或 `itemId` 的原始消息、完整工具输出及关联产物（调用成功不等于产物正确），不把整份原始日志载入主代理上下文。使用 `--output` 写出临时索引时，读取完毕后通过上述 `--cleanup` 命令删除该临时文件再返回：
+基于完整真人输入和索引，对照特定行号或 `itemId` 回查原始消息、工具输出和关联产物。向主代理返回以下精简证据：
 
 - 目标身份、截止点、覆盖范围（含多 Agent 会话涉及的各 Run / Provider、关联候选的审阅/排除/缺口状态与实际区段、相关子代理基础检查情况）与缺口；
 - 实际使用的 skill 及执行时版本依据（未使用记为无；同时留存与本次任务痛点相关的候选 skill 线索，并注明是否有证据表明其在任务执行时已可用）；
@@ -80,7 +79,13 @@ node "<skill-dir>/scripts/extract-session-evidence.mjs" --cleanup "<temp-evidenc
 - 脚本与模型职责边界线索（两个方向）：重复或周期流程中的模型参与方式、固定规则处理与原始输出规模，以及脚本或规则以关键词、正则、固定条件代替语义判定的位置，附调用或产物定位；即使未发生错误也保留；
 - 归因依据、反证、未解决疑点及按 [SKILL.md 第 3 节](../SKILL.md) 划分的最小改进方向线索。
 
-临时索引确有必要时放在系统临时目录下以 `retro` 开头的文件名（如 `/tmp/retro_evidence.md`），由创建者用 `--cleanup` 清理。报告与交接仅包含判断必要的信息，脱敏凭据和无关私人内容。
+需要临时索引时，将其放在系统临时目录（`<temp-dir>`）下，文件名以 `retro-` 开头。创建者等所有使用该索引的取证任务返回结果或确认终止后，再逐份清理：
+
+```bash
+node "<skill-dir>/scripts/extract-session-evidence.mjs" --cleanup "<temp-dir>/retro-evidence-index.md"
+```
+
+报告与交接仅包含判断必要的信息，脱敏凭据和无关私人内容。
 
 ## 证据限制
 
