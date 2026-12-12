@@ -4,7 +4,7 @@
 
 Appium 与 RemoteXPC 隧道是共享运行服务。查询使用预安装 WDA，不在每轮重新构建或签名。控制环境的首次部署、WDA 签名安装和后续维护由本 skill 组织，见[控制环境维护](environment.md)。Xcode 账户、管理员密码、开发者模式/信任等需要本人完成的步骤单独交接。
 
-当前 Appium 用户 LaunchAgent 和管理员隧道 LaunchDaemon 已安装，Mac 重启并登录后的自动启动已实测；iPhone 配对与隧道可用，预安装 WDA 可按需建立新 session。App 切换按[恢复流程](recovery.md)先等前台信号收敛，再以页面树根身份和后置状态确认就绪；页面快照的深度与覆盖见[通用操作](operations.md)。不能把服务就绪视为整轮查询成功，详见[验收记录](roadmap.md)。Mac 登录前运行、用户登出和 iPhone 自身重启后的首次解锁仍未验收。
+运行时按[环境验收](environment.md#整链验收)确认服务、设备、隧道、WDA 与目标 App 真实状态，不能用历史验收或服务存活替代。切换 App 按[恢复流程](recovery.md)等待前台收敛，再核对页面树根身份和后置状态。
 
 本机配置和参数化模板由 `scripts/iphone-environment.mjs` 管理，安装/启动命令见[控制环境维护](environment.md)。健康服务复用，维护时先确认唯一 owner、服务与配置归属和无在途请求；端口占用不能作为停止进程的依据。未知归属时保留现场并报告具体接管动作。隧道须以目标设备 registry 返回 OK 验证，进程存在不算就绪。
 

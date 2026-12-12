@@ -37,10 +37,7 @@ python3 scripts/prepare-images.py --output-dir "$TASK_OUTPUT/model-input" -- "$I
 
 日常统一采用 WebP `-q 95 -m 4 -sharp_yuv`，保持原分辨率，复制可保留的元数据，只有输出可解码、尺寸和 ICC 匹配且字节更小时才采用。它是高质量有损编码，不承诺像素一致。当前仅转换不透明、8-bit、静态 PNG/JPEG；透明、高位深、动图、其他格式，以及方向或色彩元数据不能安全保持的输入沿用原图。任务明确要求原始字节或像素研究时使用 `--original`。
 
-**超长图智能行空白切分：** 独立于 WebP 压缩是否采用（含 `--original`、无需转换或缺少 `cwebp` 但已由 Pillow 解码的路径），当单帧正立图片满足超长图阈值（默认高 `> 3000px` 且高宽比 `> 2.5`，支持 `--tile-height 1800`、`--tile-overlap 100`、`--no-tile` 覆盖）时，脚本在保留整图 `input` 的同时自动生成纵向分片清单 `tiles`（每项含 `index`、`path`、`sha256`、`bytes`、`width`、`height`、`y_start`、`y_end` 与 `cut` 模式）：
-
-- 在目标分片高度附近的搜索带内，仅当存在满足平坦阈值的连续横向空白/分隔行，且与上下邻近内容行存在对比反差（避免在纯色块或文字行中间误切）时，取空白带中心切分（`cut: "whitespace"`）；
-- 搜索带内无明显分隔行或处于纯色块时，退回按默认 `100px` 重叠窗口切分（`cut: "overlap"`），确保切点严格递增、完整覆盖 `[0, height]` 且不覆盖既有文件。
+**超长图分片**：正立单帧高 `> 3000px` 且高宽比 `> 2.5` 时，脚本保留整图 `input` 并输出 `tiles`。分片不依赖是否压缩为 WebP；优先按空白带切分，无分隔带时用重叠窗口，原文件不覆盖。可用参数见脚本 `--help`；按清单的 `index`、`path` 和 `y_start` / `y_end` 选择有序分片。
 
 stdout 是路径与元数据清单：每项 `source`、`input` 与 `tiles` 分别记录路径、SHA-256、字节、格式和尺寸，`decision` 为 `compressed`、`original` 或 `rejected`，`reason` 说明选择原因，`verified` 表示是否做过本地解码与分片覆盖核验。原图及已有输出不被覆盖；源在准备期间改变则拒绝该项。`rejected` 没有可用 `input`，不可继续识读；`verified:false` 只能称未本地核验，不能凭路径声称图片有效或已经看过。
 
@@ -52,7 +49,7 @@ stdout 是路径与元数据清单：每项 `source`、`input` 与 `tiles` 分�
 
 1. **当前控制代理直接看图（不派子代理）：**
    - 适用范围：简单、一次性的图片检查、单步手机 App / 浏览器 UI 交互与弹窗定位、地图截图核验，以及预期视觉上下文累积较少、不值得单开隔离调用的常规查看。
-   - 执行方式：运行 `prepare-images.py` 准备输入后，由当前控制代理直接对 `input.path` 调用 `view_image` 当场判断并继续执行后续动作。
+   - 执行方式：普通简单读图直接对原图调用宿主视觉工具，无需先跑 `prepare-images.py`；仅当已进入本流程且需要超长图分片（`tiles`）或已生成 `input.path` 但无需隔离子代理时，对准备好的 `input.path` / `tiles` 直接调用 `view_image` 当场判断。
 2. **派发隔离视觉子代理：**
    - 适用范围：预计持续截图、超长图多切片（`tiles`）全文转录、多帧视频抽帧或大批量社媒图文提取等上下文累积值得隔离的场景，或用户与更高优先级规则明确要求隔离时，启动上下文隔离的视觉子代理只回传文字观察。
    - 执行方式：`Start every subagent with a fresh context window (do not fork the current conversation).` 使用宿主原生子代理能力，以用户当前选定的可用视觉子模型派发（显式设 `fork_context:false` 或 `fork_turns:"none"`），一次附齐同一问题所需的 `input.path` 或 `tiles[].path`。

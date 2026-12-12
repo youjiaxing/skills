@@ -18,20 +18,28 @@ Apply the adaptive content coverage from the main skill to each unit. Every newl
 
 ## Explain Relationships
 
-Distinguish runtime interactions, contract references, and actual implementation prerequisites. These meanings can coexist; explain them through prose, a diagram legend, or edge labels rather than forcing a separate metadata table for every reference.
+Distinguish runtime interactions, contract references, and actual implementation prerequisites. These meanings can coexist; explain them via prose, diagram legend, or edge labels rather than forcing a separate metadata table for every reference.
 
 Use a DAG only for a relationship that is actually acyclic. Runtime interaction may contain cycles; a runtime requirement for upstream data does not by itself mean that its producer must be implemented first.
 
-If stating a prerequisite, explain its basis. A reference to another unit's schema is not evidence of an implementation blocker. Neither a diagram edge nor a body link automatically creates a tracker's native `Blocked by` relation. Follow the project's established native-relation conventions where applicable, and distinguish a documented relationship from one actually established in the tracker.
+If stating a prerequisite, explain its basis. A reference to another unit's schema is not evidence of an implementation blocker.
+
+Neither a diagram edge nor a body link automatically creates a tracker's native `Blocked by` relation. Follow the project's established native-relation conventions, and distinguish a documented relationship from one actually established in the tracker.
 
 Choose a diagram or matrix only when it clarifies the contract; do not require both to repeat the same information. Keep execution status, assignments, and progress checkboxes out of specifications.
 
 ## Publish Navigable References
 
-For a new local `.scratch/` initiative, place the master at `<feature>/spec.md` and units at `<feature>/specs/<unit>.md`. Generate relative links from the file containing the link: a master links into `specs/`, while one unit links to a sibling from within that directory. Use the actual final headings or supported reference entry points, not copied example anchors.
+For a new local `.scratch/` initiative, place the master at `<feature>/spec.md` and units at `<feature>/specs/<unit>.md`.
+
+Generate relative links from the containing file: a master links into `specs/`, while a unit links to siblings inside `specs/`. Use actual final headings or supported entry points, not copied example anchors.
 
 For remote trackers, use references that identify both the target and its repository or project when necessary. A bare Issue number is insufficient across repositories. Keep links to authoritative remote artifacts, not to temporary upload paths.
 
-Before publication, settle the units' content and intended reference targets. As actual tracker identities become available, resolve and verify the final links before reporting complete publication; do not leave unresolved placeholders as the final contract. Reuse established targets on revision, and report any partial publication rather than creating duplicate units.
+Before publication, settle the units' content and intended reference targets. As actual tracker identities become available, resolve and verify the final links before reporting complete publication; leave no unresolved placeholders as the final contract.
 
-Published reference entry points are compatibility boundaries. Preserve them during revision; if that cannot be established, retain the existing entry point and report the restriction. Do not assume every tracker supports explicit HTML anchors or silently rewrite other documents to compensate.
+Reuse established targets on revision, and report any partial publication rather than creating duplicate units.
+
+Published reference entry points are compatibility boundaries. Preserve them during revision; if that cannot be established, retain the existing entry point and report the restriction.
+
+Do not assume every tracker supports explicit HTML anchors or silently rewrite other documents to compensate.

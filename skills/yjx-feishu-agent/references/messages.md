@@ -2,7 +2,7 @@
 
 ## 接收与按需查询
 
-接收器仍要求绑定群、白名单用户、明确 @ 当前机器人，接受 text 和 post。post 使用接收格式的 title、content/content_v2，优先后者以保留 md，不要求用户把图文手动重写为纯文本。普通群消息不会自动触发 Codex。
+接收器接受绑定群内白名单用户的 text 和 post，是否必须 @ 当前机器人按[群门禁](routing.md)判定。post 使用接收格式的 title、content/content_v2，优先后者以保留 md，不要求用户把图文手动重写为纯文本。未通过群门禁的消息不触发 Codex。
 
 入站只附当前问题、明确引用及相关图片，不自动读取或附带群近期历史。旧的 `feishu/<app hash>/context` 增量账本停止读写，文件保留；这不会删除已有 Codex 对话中已经收到的内容。
 
@@ -44,12 +44,6 @@ history/message 可加 `--concise` 返回精简 JSON，每条正文最多 2000 �
 
 事件接收与历史查询是不同能力。仅有 `im:message.group_at_msg` 或 `im:message.group_at_msg:readonly` 可接收 @ 事件，不保证获取任意引用原文或群历史。官方 GET 群消息要求基础 `im:message` / `im:message:readonly` 与 `im:message.group_msg`；历史列表也要求基础读取权限与 `im:message.group_msg`。机器人须在群内。事件权限表中的 group_msg:readonly 与 API 文档要求不完全相同，不凭名字猜等价关系。
 
-本机当前应用对用户反馈的绑定群已实测成功读取历史、单条消息及引用图片，无需为本次修复扩大权限。换应用/环境时重新查询验证；若出现数值权限错误，在开放平台检查对应 scope、发布及授权状态，不把所有失败都说成没入群，不自动申请全量权限。
+更换应用或环境时，重新验证历史、单条消息和引用图片的读取能力；若出现数值权限错误，在开放平台检查对应 scope、发布及授权状态，不把所有失败都说成没入群，不自动申请全量权限。
 
-## 本次故障证据与边界
-
-2026-10-19 用户通过图片指出此前回复中的展示或执行问题。图片本身就是回答所需证据，不能只读取上下文中的本地路径或描述消息类型；现规则要求涉及视觉判断时主动查看相关图片，并把历史查询中的 `imageKeys`、`not_downloaded` 当作待读取提示。
-
-2026-10-17 用户反馈带引用 @ 后 Codex 不知道上下文。原日志证明文字已 completed/replied，API显示 parent_id 指向图片；旧接收器未使用 parent_id，也只接收 text。新增协议测试先复现 post 被忽略，再验证其接收、引用正文展开、同群隔离、图片落盘和错误提示。现有记录仅只读核对，未重放旧任务。新消息的用户端到端验收需在接收器加载新版后进行。
-
-官方资料：[接收事件](https://open.feishu.cn/document/server-docs/im-v1/message/events/receive.md)、[接收正文格式](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/im-v1/message/events/message_content.md)、[消息查询](https://open.feishu.cn/document/server-docs/im-v1/message/get.md)、[群历史](https://open.feishu.cn/document/server-docs/im-v1/message/list.md)、[资源读取](https://open.feishu.cn/document/server-docs/im-v1/message-resource/get.md)。
+官方资料：[接收事件](https://open.feishu.cn/document/server-docs/im-v1/message/events/receive.md)、[正文格式](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/im-v1/message/events/message_content.md)、[消息查询](https://open.feishu.cn/document/server-docs/im-v1/message/get.md)、[群历史](https://open.feishu.cn/document/server-docs/im-v1/message/list.md)、[资源读取](https://open.feishu.cn/document/server-docs/im-v1/message-resource/get.md)。

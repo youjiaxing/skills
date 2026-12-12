@@ -11,7 +11,7 @@
 | `source` | `source_id`、原始和最终 URL、分集、平台内容 ID、语言、时长秒数；未确认字段明确记录缺口 |
 | `attempts` | 每条适用取证路径、当前身份、实际观察、结果、失败原因和证据位置；不保存登录凭据或签名链接中的敏感信息 |
 | `raw_evidence` | `evidence_id`、`source_id`、类型、原始文件/响应引用、原视频起止秒数；文本包含可定位段号，画面包含截图、截图来源（解码帧/播放器截图）、`selected_quality`、`selected_frame_rate`、`decoded_frame_size`、`rendered_player_size`、`final_image_size` 及观察事实 |
-| `segments` | 主文件中的知识段字段，`evidence` 引用一个或多个 `evidence_id` |
+| `segments` | `segment_id`、`source_id`、`time_start`、`time_end`、`claim`、`visual_needed`、`confidence` / `verification`；`evidence` 引用一个或多个 `evidence_id` |
 | `claims` | 每个核心主张及实际包含的学习目标、操作步骤、关键画面的 `claim_id`、正文位置、主张文本、`segment_ids`、重要性和复核结果；不要求为填字段添加课程模块 |
 | `audit` | 当前草稿版本、各检查项的通过/阻塞结果及原因、修订后的复查结果 |
 | `delivery` | 本地路径；逐集记录 `delivery.json` 的当前状态、单调状态历史、失败事件和恢复位置；若请求 Notion，记录真实页面 ID、创建/更新方式、内容及状态回读结果，未知状态不记为成功 |

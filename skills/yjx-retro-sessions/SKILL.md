@@ -39,7 +39,7 @@ node "<yjx-retro-dir>/scripts/retro-ledger.mjs" query --cwd "<workspace>" --form
    ```bash
    node "<this-skill-dir>/scripts/health-check.mjs" --root "<workspace>" --format md
    ```
-   只消费其输出的死链、缺失脚本、frontmatter 异常与体量超限（如规则逼近 24,000 字节上限、Skill 超 500 行）告警，不让模型凭印象猜测整仓健康度。
+   只消费其输出的死链、缺失脚本、frontmatter 异常与体量超限告警（含字节/字符体积、正文长行、描述和参考总量），不让模型凭印象猜测整仓健康度。
 
 单会话深挖沿用 `yjx-retro` 的关联范围和双线筛选：在已选切片中同时检查过程改进与知识收获；知识的真源核对、冲突处理、重验、修订传播与使用入口依其 `references/knowledge-capture.md` 处理，不写入改进台账正文，也不将下文改进弱候选的跨会话晋升门槛套用到已核实知识。该交接不改变本 Skill 的高摩擦预扫、Top K 排序与人工调用边界；未入选的低摩擦会话并未因此得到知识覆盖。
 

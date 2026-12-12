@@ -13,7 +13,7 @@ await fs.writeFile(outputPath, bytes, {flag: 'wx', mode: 0o600});
 nodeRepl.write({path: outputPath, bytes: bytes.length});
 ```
 
-由当前浏览器文档提供的截图接口返回字节并允许关闭自动展示时才能使用这种方式。保存后的原图再交图片准备脚本，不调用 `emitImage`，再按 `SKILL.md` 第 3 节分流（单次 ≤ 3 张、UI 交互或地图核验由当前控制代理直接调用 `view_image`；≥ 4 张、超长图 `tiles` 全文转录或大批量提取派发隔离视觉子代理）。
+由当前浏览器文档提供的截图接口返回字节并允许关闭自动展示时才能使用这种方式。保存后的原图再交图片准备脚本，不调用 `emitImage`，随后继续已选的隔离观察。隔离并非硬要求且任务范围发生变化时，才按入口重新判断。
 
 ## 页面图片资产
 
