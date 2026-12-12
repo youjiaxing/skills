@@ -41,6 +41,75 @@ test('placeholder and answer have separate stable identities and both preserve q
   assert.equal(f.marks.at(-1),'completed');await f.jobs.stop();
 });
 
+test('one processing reply survives internal state changes, waiting, and restart',async t=>{
+  let latest={status:'running',submitted:true,delivery:'started'};
+  const f=await fixture(t,{refresh:async()=>latest});
+  await f.jobs.track(f.record,{binding:{chatId:'oc_test'}},{status:'submitted',submitted:true,delivery:'started'});
+  await f.jobs.drain();
+  const processingMessage=f.calls[0];
+  f.advance(2200);f.jobs.tick();await f.jobs.drain();
+  assert.equal((await f.read()).codexStatus,'running');
+  assert.equal(f.calls.length,1);
+
+  latest={status:'waiting',submitted:true,error:{code:'HOST_INTERACTION_REQUIRED'}};
+  f.advance(20000);f.jobs.tick();await f.jobs.drain();f.jobs.tick();await f.jobs.drain();
+  assert.equal(f.calls.length,2);
+  assert.notEqual(f.calls[1].text,processingMessage.text);
+  await f.jobs.stop();
+
+  const restarted=createDeliveryJobs(f.options);
+  latest={status:'running',submitted:true,delivery:'started'};
+  await restarted.recover();restarted.tick();await restarted.drain();
+  assert.equal((await f.read()).codexStatus,'running');
+  assert.equal(f.calls.length,2);
+  assert.equal((await f.read()).statusDelivery.key,processingMessage.key);
+  latest={status:'completed',submitted:true,answer:'final answer'};
+  f.advance(20000);restarted.tick();await restarted.drain();restarted.tick();await restarted.drain();
+  assert.equal(f.calls.length,3);
+  assert.equal((await f.read()).answerDelivery.state,'confirmed');
+  await restarted.stop();
+});
+
+test('processing reply with a lost receipt keeps its original identity and deadline when the run starts',async t=>{
+  const calls=[];
+  const f=await fixture(t,{
+    refresh:async()=>({status:'running',submitted:true,delivery:'started'}),
+    reply:async(_id,_text,key,_rendered,{deadlineMs})=>{
+      calls.push({key,deadlineMs});
+      if(calls.length===1) throw new Error('lost receipt');
+      return {message_id:'om_processing'};
+    },
+  });
+  await f.jobs.track(f.record,{binding:{chatId:'oc_test'}},{status:'queued',submitted:true,delivery:'queued'});
+  await f.jobs.drain();
+  f.advance(2200);f.jobs.tick();await f.jobs.drain();
+  assert.equal((await f.read()).codexStatus,'running');
+  assert.equal(calls.length,1);
+  f.advance(3000);f.jobs.tick();await f.jobs.drain();
+  assert.deepEqual(calls,[calls[0],calls[0]]);
+  assert.equal((await f.read()).statusDelivery.state,'confirmed');
+  await f.jobs.stop();
+});
+
+test('legacy recovery does not replace a lost processing identity with a fresh delivery',async t=>{
+  for(const codexStatus of ['running','waiting']) await t.test(codexStatus,async t=>{
+    let latest={status:'running',submitted:true,delivery:'started'};
+    const f=await fixture(t,{refresh:async()=>latest});
+    const file=path.join(f.directory,f.record.requestId+'.json');
+    const statusDelivery=codexStatus==='waiting' ? {state:'confirmed',attempts:1,key:`${f.record.requestId}:status:2`} : null;
+    await writeJournal(file,{...f.record,deliveryVersion:2,outcomeKey:`${codexStatus}::started`,feedbackRevision:2,
+      codexStatus,codexSubmitted:true,awaitingResult:true,replyAttempted:true,statusDelivery});
+    await f.jobs.recover();f.jobs.tick();await f.jobs.drain();
+    assert.equal((await f.read()).codexStatus,'running');
+    assert.equal(f.calls.length,0);
+    latest={status:'completed',submitted:true,answer:'final answer'};
+    f.advance(20000);f.jobs.tick();await f.jobs.drain();f.jobs.tick();await f.jobs.drain();
+    assert.equal(f.calls.length,1);
+    assert.equal((await f.read()).answerDelivery.state,'confirmed');
+    await f.jobs.stop();
+  });
+});
+
 test('lost answer receipts retry only the frozen delivery within the Feishu dedupe window',async t=>{
   const remote=new Map();let calls=0;
   const f=await fixture(t,{reply:async(id,text,key,rendered)=>{

@@ -5,6 +5,7 @@ import { safeFailure } from './message-diagnostics.mjs';
 import { readRecord } from './state.mjs';
 
 const terminal = status => ['completed','failed','interrupted','blocked'].includes(status);
+const isProcessing = (status, awaitingResult) => awaitingResult === true && status !== 'waiting';
 const HOUR = 60 * 60 * 1000;
 
 // The deadline bounds this caller, not the remote side effect. A lost write
@@ -47,6 +48,10 @@ export function createDeliveryJobs({directory, stateDir, appId, reply, prepareRe
 
   async function applyResult(entry, result) {
     const record = entry.record;
+    const awaitingResult = result.submitted === true && !terminal(result.status);
+    const wasProcessing = isProcessing(record.codexStatus, record.awaitingResult);
+    const processing = isProcessing(result.status, awaitingResult);
+    record.processingDelivery ??= null;
     const category = typeof result.failureReason?.category === 'string' && result.failureReason.category
       ? result.failureReason.category : '';
     const key = category
@@ -55,15 +60,23 @@ export function createDeliveryJobs({directory, stateDir, appId, reply, prepareRe
     if (record.outcomeKey !== key) {
       record.outcomeKey = key;
       record.feedbackRevision = (record.feedbackRevision ?? 0) + 1;
-      record.statusDelivery = null;
-      entry.nextDelivery = 0;
+      // Internal progress states share one fallback reply. Keep its receipt and
+      // retry identity even when a distinct waiting notice takes its place.
+      if (!wasProcessing || !processing) {
+        if (wasProcessing && awaitingResult && record.statusDelivery) {
+          record.processingDelivery = record.statusDelivery;
+        }
+        record.statusDelivery = processing ? record.processingDelivery ?? null : null;
+        if (processing || !awaitingResult) record.processingDelivery = null;
+        entry.nextDelivery = 0;
+      }
     }
     record.codexStatus = result.status;
     record.codexSubmitted = result.submitted === true;
     record.codexCode = result.error?.code;
     if (category) record.failureCategory = category;
     else delete record.failureCategory;
-    record.awaitingResult = result.submitted === true && !terminal(result.status);
+    record.awaitingResult = awaitingResult;
     record.deliveryVersion = 2;
     record.status = 'pending';
     record.stage = record.awaitingResult ? 'observation' : 'delivery';
@@ -115,6 +128,7 @@ export function createDeliveryJobs({directory, stateDir, appId, reply, prepareRe
       // Do not create a status delivery from the pre-submit journal state.
       // The running/failure state is durable only after T3 has been observed.
       if (record.awaitingResult !== true && !terminal(record.codexStatus)) return null;
+      if (isProcessing(record.codexStatus, record.awaitingResult) && record.suppressProcessingReply) return null;
       if (entry.accepted === undefined && now() >= (entry.acceptDeadline ?? 0)) entry.accepted = false;
       if (entry.accepted !== false && record.awaitingResult === true) return null;
     }
@@ -294,6 +308,15 @@ export function createDeliveryJobs({directory, stateDir, appId, reply, prepareRe
           }
           if (!record.awaitingResult && !record.routeConfirmationsPending?.length &&
             (record.codexStatus === 'completed' ? record.answerDelivery : record.statusDelivery)?.state === 'confirmed') continue;
+          // Legacy journals discarded the old reply when the host status changed.
+          // If a status send was attempted but its processing identity is gone,
+          // never open another deduplication window for a recovered placeholder.
+          if (record.awaitingResult && record.processingDelivery === undefined) {
+            if (record.replyAttempted && (!isProcessing(record.codexStatus, record.awaitingResult) || !record.statusDelivery?.attempts)) {
+              record.suppressProcessingReply = true;
+            }
+            record.processingDelivery = null;
+          }
           entryFor(record,itemFor(record),file);
         } catch { log({type:'delivery-recovery-warning'}); }
       }
