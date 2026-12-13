@@ -59,7 +59,7 @@ npx skills add youjiaxing/skills --skill yjx-grill
 
 ### 1. 深度对齐与迷雾规划 (Alignment & Cartography)
 
-- **`yjx-grill`**：深度拷问与压力测试。通过决策树剪枝、显式区分用户决策与 Agent 推断，输出以单一语义归宿组织的实现契约（预期表现、实现契约与验收标准），杜绝模板冗余与实施断层。
+- **`yjx-grill`**：深度拷问与压力测试，支持模型按需自动与手动调用。通过决策树剪枝、显式区分用户决策与 Agent 推断，输出以单一语义归宿组织的实现契约（预期表现、实现契约与验收标准），杜绝模板冗余与实施断层。
 - **`yjx-wayfinder`**：跨 Session 大型模糊目标的探索式规划。在 Issue Tracker 上维护一张轻量决策地图，探索前沿决策票并逐层驱散认知迷雾，最终合成交付物。
 
 ### 2. 规范编译与原子切片 (Specification & Decomposition)

@@ -79,3 +79,9 @@
 对照 [mattpocock/skills 的本次增量](https://github.com/mattpocock/skills/compare/4ae2317ddb22b046e26455e4f9c9b3aaaf62212d...9169c92c5e536f285f006f878095963b4afc675e)，范围为 `skills/productivity/grilling/` 全目录差异及本地就绪门禁。
 
 [72188b2](https://github.com/mattpocock/skills/commit/72188b29f453b07d5759c56e303e1542cb1cea92) 删除探索期间继续提问的指令，理由是早到的问题可能被结论推翻或分批加问。本地 [discovery.md](discovery.md) 已阻止依赖未完成调查的问题进入当前轮，只有确实独立的事项可继续。保留现有依赖边界，暂无真实证据支持停下所有独立问题。
+
+## 2026-12-13：开放模型自动调用
+
+按用户要求移除 `SKILL.md` 中的 `disable-model-invocation: true`，并将 `agents/openai.yaml` 的 `policy.allow_implicit_invocation` 改为 `true`，允许模型按需自动触发并供上游技能直接发现调用。
+
+同步将 `description` 补齐触发分支并控制在 `130` 字符预算内，入口边界句明确自动触发与局部同意同样不授予实施权限，既有的明确可执行指令无需重复制造确认。本次仅作静态配置与文本检查，跨宿主实际自动触发效果待后续真实任务观察。
