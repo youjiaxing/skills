@@ -1,4 +1,4 @@
-import { adaptTasks } from './adapt.mjs';
+import { adaptTasks, blankToNull } from './adapt.mjs';
 import { candidateDisposition, candidateTasks, indexPages, normalizeExternalPage, normalizePageId, taskKey, validateTask } from './engine.mjs';
 
 const writableTypes = new Set(['title', 'text', 'rich_text', 'number', 'checkbox', 'select', 'multi_select', 'status', 'date', 'url', 'email', 'phone_number', 'people', 'relation', 'files']);
@@ -13,15 +13,20 @@ export function validateSyncPatch(properties, schema) {
 }
 
 // Consume MCP results as data. Never return upstream bodies or authentication fields.
+// Accepts an MCP envelope or the bare body printed by `teambition tools call ... --json`.
 export function mcpJson(response) {
-  if (!response || response.isError) throw new Error('MCP 返回错误或响应缺失');
+  if (!response || typeof response !== 'object' || Array.isArray(response) || response.isError) throw new Error('MCP 返回错误或响应缺失');
   let body = response.structuredContent;
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
-    const text = response.content?.find(item => item.type === 'text')?.text;
-    try { body = JSON.parse(text); } catch { throw new Error('MCP 响应不是有效 JSON'); }
+    if (response.content === undefined) body = response;
+    else {
+      const text = response.content?.find(item => item.type === 'text')?.text;
+      try { body = JSON.parse(text); } catch { throw new Error('MCP 响应不是有效 JSON'); }
+    }
   }
   if (!body || typeof body !== 'object' || Array.isArray(body) ||
-      (body.code !== undefined && body.code !== 200) || body.error || body.error_code) {
+      (body.code !== undefined && body.code !== 200) || body.error || body.error_code || body.businessCode || body.providerErrorCode || body.retryable !== undefined ||
+      (body.errorCode !== undefined && body.errorCode !== '')) {
     throw new Error('MCP 业务响应失败或形状无效');
   }
   return body;
@@ -29,7 +34,8 @@ export function mcpJson(response) {
 
 function tbRows(response) {
   const body = mcpJson(response);
-  if (body.code !== 200 || !Array.isArray(body.result)) throw new Error('TB 响应缺少成功码或 result 数组');
+  // CLI detail/project/member responses omit code; mcpJson already rejects any non-200 code.
+  if (!Array.isArray(body.result)) throw new Error('TB 响应缺少 result 数组');
   return body;
 }
 
@@ -56,7 +62,8 @@ function notionInventory(notion, config) {
   let state;
   try { state = JSON.parse(source.text?.match(/<data-source-state>\s*([\s\S]*?)\s*<\/data-source-state>/)?.[1]); }
   catch { throw new Error('Notion schema 缺少可解析的 data-source-state'); }
-  if (source.id !== config.notionDataSourceId || state.url !== config.notionDataSourceId) throw new Error('Notion 数据源绑定不符');
+  // Some Notion MCP hosts omit the top-level id; the data-source-state url is the binding evidence.
+  if ((source.id !== undefined && source.id !== config.notionDataSourceId) || state?.url !== config.notionDataSourceId) throw new Error('Notion 数据源绑定不符');
   const schema = state.schema;
   for (const [name, type] of Object.entries({ '任务': 'title', '个人状态': 'status', '来源标识': 'text', '来源状态': 'text', '来源链接': 'url' })) {
     if (schema?.[name]?.type !== type || schema[name].readOnly) throw new Error(`Notion 字段类型不符：${name}`);
@@ -100,7 +107,8 @@ function mappedRows(batches, label, errors, projectScoped = false) {
   for (const batch of batches) {
     try {
       const body = tbRows(batch.response);
-      if (body.nextPageToken !== '') throw new Error('映射查询尚未完整读取；请使用精确 ID 查询');
+      // CLI omits nextPageToken on the last page; a non-empty token means more pages remain.
+      if (body.nextPageToken !== undefined && body.nextPageToken !== '') throw new Error('映射查询尚未完整读取；请使用精确 ID 查询');
       if (projectScoped && (typeof batch.projectId !== 'string' || !batch.projectId)) throw new Error('映射缺少项目 ID');
       for (const row of body.result) {
         if (projectScoped && row.projectId != null && row.projectId !== batch.projectId) throw new Error('映射项目 ID 不符');
@@ -111,11 +119,11 @@ function mappedRows(batches, label, errors, projectScoped = false) {
   return rows;
 }
 
-// 身份只核对 userId 与姓名；GetUsersMe 原始响应含 accessCode 等认证信息，不应进入批量输入文件。
+// 身份只核对 userId 与姓名；user.me 等原始响应含其他个人或认证字段，不应进入批量输入文件。
 function identityInput(identity) {
   if (!identity || typeof identity !== 'object' || Array.isArray(identity)) throw new Error('identity 须为 {userId, name}');
   const extra = Object.keys(identity).filter(key => key !== 'userId' && key !== 'name');
-  if (extra.length) throw new Error('identity 只接受 {userId, name}，不要传入 GetUsersMe 原始响应或其他字段');
+  if (extra.length) throw new Error('identity 只接受 {userId, name}，不要传入身份接口的原始响应或其他字段');
   return identity;
 }
 
@@ -126,7 +134,7 @@ export function prepareSyncInput(input, config, entries) {
   const inventory = notionInventory(input.notion, config);
   const index = indexPages(inventory.pages.map(normalizeExternalPage));
   if (input.discovery?.request?.roleTypes !== 'executor' || input.discovery.request.tql !== 'isDone = false AND isArchived = false') throw new Error('TB 发现查询范围不符');
-  const discovered = terminalPages(input.discovery.pages);
+  const discovered = terminalPages(input.discovery.pages).map(blankToNull);
   const readErrors = [];
   const statuses = mappedRows(input.statuses, 'statuses', readErrors, true);
   const sprints = mappedRows(input.sprints, 'sprints', readErrors, true);

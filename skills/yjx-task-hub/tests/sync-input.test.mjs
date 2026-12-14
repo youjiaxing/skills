@@ -217,8 +217,8 @@ test('a candidate moving into another automatic group blocks the whole intake un
   await assert.rejects(hub.handle(attest));
   discover(batch, [raw(), raw(fresh, { parentTaskId: parent }), raw(second, { parentTaskId: parent })]);
   const regrouped = await hub.handle(batch);
-  assert.equal(regrouped.candidates.decisionGroups.length, 1);
-  assert.equal(regrouped.changes.length, 0);
+  assert.equal(regrouped.candidates.decisionGroups.length, 0);
+  assert.deepEqual(regrouped.changes.map(p => [p.key, p.type]), [[`TB:${fresh}`, 'create'], [`TB:${second}`, 'create']]);
 });
 
 test('invalid discovery items leave a candidate gap while verified tracked refreshes continue', async t => {
@@ -271,10 +271,10 @@ test('creation patches require a writable date property; invalid schema never le
   assert.equal(out.changes[0].properties['date:截止时间:start'], '2026-12-12');
 });
 
-test('group decisions, unknown dates and unresolved iterations cannot attest', async t => {
+test('tracked-parent decisions, unknown dates and unresolved iterations cannot attest', async t => {
   const { hub } = fixture(t);
   const batch = input();
-  for (const discovered of [[raw(), raw(fresh, { parentTaskId: id })], [raw(), raw(fresh, { parentTaskId: parent }), raw(second, { parentTaskId: parent })], [raw(), raw(fresh, { created: undefined })]]) {
+  for (const discovered of [[raw(), raw(fresh, { parentTaskId: id })], [raw(), raw(fresh, { created: undefined })]]) {
     discover(batch, discovered);
     const out = await hub.handle(batch);
     assert.equal(out.readyToAttest, false);
@@ -326,4 +326,36 @@ test('sync-plan consumes an MCP file through real IPC and stops verified with it
   const status = run(['status']);
   assert.equal(status.lock, null);
   assert.equal(status.lastSync.status, 'verified');
+});
+
+test('TB CLI --json bodies are accepted, and blank detail fields from task.query mean absent', async t => {
+  const { hub } = fixture(t);
+  const batch = input();
+  // CLI search and mapping queries print bare bodies; detail, project and member queries omit code and nextPageToken.
+  const cliRows = result => ({ code: 200, errorCode: '', errorMessage: '', result, nextPageToken: '' });
+  const top = raw(id, { executorId: me, parentTaskId: '', dueDate: '', sprintId: null });
+  batch.discovery.pages = [{ pageToken: null, response: cliRows([raw()]) }];
+  batch.statuses = [{ projectId: 'demo-project', response: cliRows([{ id: 'active', name: '进行中' }]) }];
+  batch.projects = [{ response: { requestId: 'r', result: [{ id: 'demo-project', uniqueIdPrefix: 'Demo' }] } }];
+  batch.details = [{ taskIds: [id], response: { result: [top] } }];
+  const out = await hub.handle(batch);
+  assert.deepEqual(out.errors, []);
+  assert.equal(out.readyToAttest, true);
+
+  const [adapted] = adaptTasks({ tasks: [raw(id, { executorId: '', parentTaskId: '', dueDate: '', sprintId: '' })], statuses: [{ projectId: 'demo-project', id: 'active', name: '进行中' }], sprints: [], projects: [{ id: 'demo-project', uniqueIdPrefix: 'Demo' }], members: [], tbUserId: me, tbUserName: '示例甲' });
+  assert.equal(adapted.task.executorId, null);
+  assert.equal(adapted.task.parentId, null);
+  assert.equal(adapted.task.dueDate, null);
+  assert.equal(adapted.task.iteration, null);
+
+  for (const failure of [{ businessCode: 'INVALID_ARGUMENT', message: 'x' }, { category: 'provider_rejection', providerErrorCode: '10002', message: 'x', retryable: false, result: [] }, { code: 200, errorCode: 'Forbidden', result: [] }]) assert.throws(() => mcpJson(failure));
+  const noId = input();
+  const schemaBody = mcpJson(noId.notion.schema);
+  noId.notion.schema = { metadata: { type: 'data_source' }, text: schemaBody.text };
+  assert.equal(prepareSyncInput(noId, config, {}).inventory.pages.length, 1);
+  noId.notion.schema = { text: schemaBody.text.replace(config.notionDataSourceId, 'collection://other') };
+  assert.throws(() => prepareSyncInput(noId, config, {}), /绑定不符/);
+  const partial = input();
+  partial.projects = [{ response: { result: [{ id: 'demo-project', uniqueIdPrefix: 'Demo' }], nextPageToken: 'more' } }];
+  assert.ok((await hub.handle(partial)).errors.length > 0);
 });

@@ -1,30 +1,30 @@
 # 批量同步准备
 
-`sync-plan` 统一消费本轮已读取的 MCP 响应，完成完整性校验、标准化、候选分组和逐项计划。它只操作本地协调器，不访问外部服务；写入仍遵循[本地写入协议](operations.md#计划与外部执行)。适用于无过滤、全字段且完整返回的 Notion rows；rows 超过容量或改用 view 时走低层协议。
+`sync-plan` 统一消费本轮已读取的 Notion MCP 与 TB CLI 响应，完成完整性校验、标准化、候选分组和逐项计划。它只操作本地协调器，不访问外部服务；写入仍遵循[本地写入协议](operations.md#计划与外部执行)。适用于无过滤、全字段且完整返回的 Notion rows；rows 超过容量或改用 view 时走低层协议。
 
 ## 收集与提交
 
-先验证 MCP 可调用并 `start --sync`。核对配置、任务指定的 `autoCompleteOnTbEnd` 策略和 pending，读取 Notion schema、完整 rows、本人身份与全部 TB 发现页。按完整清单来源与 watchedTasks 收集详情，并为活跃新候选重读详情；查询按 ID 去重、分批，状态及迭代映射保留所属项目。陈年/忽略任务无需额外查状态。候选分组规则见[生命周期](sync.md#候选发现)。
+先验证 Notion MCP 与 TB CLI 可调用并 `start --sync`。核对配置、任务指定的 `autoCompleteOnTbEnd` 策略和 pending，读取 Notion schema、完整 rows、本人身份与全部 TB 发现页。按完整清单来源与 watchedTasks 收集详情，并为活跃新候选重读详情；查询按 ID 去重、分批，状态及迭代映射保留所属项目。陈年/忽略任务无需额外查状态。候选分组规则见[生命周期](sync.md#候选发现)。
 
-把响应直接保存到仓库外私有临时 JSON 文件，提交 `hub.mjs request --session <token> --file <path>`，用后删除。不要手工摘取任务正文、身份字段或自己拼标准化快照；下表定义文件结构，所有“响应”都是工具原始 MCP envelope（`content[].text` 的 JSON 或 `structuredContent`），不是已经摘出的 `result`。
+把响应直接保存到仓库外私有临时 JSON 文件，提交 `hub.mjs request --session <token> --file <path>`，用后删除。不要手工摘取任务正文、身份字段或自己拼标准化快照；下表定义文件结构，Notion“响应”是工具原始返回（MCP envelope 的 `content[].text` JSON、`structuredContent`，或宿主直接给出的对象）；TB“响应”是 [TB CLI](sync.md#tb-读取入口) `--json` 的原样 stdout 对象（旧 MCP envelope 仍兼容）。都不是已经摘出的 `result`。
 
 | 字段 | 形状与来源 |
 | --- | --- |
 | action | `"sync-plan"` |
 | autoCompleteOnTbEnd | 本任务策略的显式 boolean，必须与配置一致；配置未设置表示 false |
-| identity | 从 `GetUsersMe` 响应只取 `{userId, name}`；原始响应含 accessCode 等认证信息，整段粘贴会被拒绝 |
+| identity | 从 `user.me` 响应只取 `{userId, name}`；原始响应含联系方式等其他字段，整段粘贴会被拒绝 |
 | notion.schema | fetch 配置数据源的响应，含绑定一致的 `<data-source-state>` |
 | notion.request | 实际 rows 请求的 data：`{mode:"rows", data_source_url:<绑定URL>, limit:100}`；不带 filter 或 filter_properties |
 | notion.rows | rows 响应，必须 results 数组、has_more:false、未截断且无 next_cursor；超过容量不可声称完整 |
 | discovery.request | 实际发现请求范围：`{roleTypes:"executor", tql:"isDone = false AND isArchived = false"}` |
 | discovery.pages | `[{pageToken:null, response:<首轮响应>}, {pageToken:<前页nextPageToken>, response:<下一轮响应>}]`；首 token 为 null，末响应 nextPageToken 必须空串 |
-| statuses | `[{projectId:<所属项目>, response:<SearchTaskflowStatusesV3响应>}]` |
-| sprints | `[{projectId:<所属项目>, response:<SearchSprintsV3响应>}]` |
-| projects | `[{response:<QueryProjectsV3响应>}]`，核实 uniqueIdPrefix |
-| members | `[{response:<PostV3MemberQuery响应>}]`，非本人负责人姓名映射 |
-| details | `[{taskIds:[<本批请求ID>], response:<QueryTaskV3响应>}]`，只接受声明范围内的任务 |
+| statuses | `[{projectId:<所属项目>, response:<project.tfs-query 响应>}]` |
+| sprints | `[{projectId:<所属项目>, response:<project.sprint-query 响应>}]` |
+| projects | `[{response:<project.query 响应>}]`，核实 uniqueIdPrefix |
+| members | `[{response:<member.query 响应>}]`，非本人负责人姓名映射 |
+| details | `[{taskIds:[<本批请求ID>], response:<task.query 响应>}]`，只接受声明范围内的任务 |
 
-映射使用精确 ID 查询，所有映射批次须 `code:200`、`result` 数组、`nextPageToken:""`；状态/迭代响应缺少 projectId 时由批次补入，返回的项目若冲突则拒绝该批。无须查询的映射字段仍传空数组。详情同样检查业务成功与 ID 唯一匹配，缺少任何应刷新任务时该项报错。有 uniqueId 但项目前缀不唯一时不生成该项计划。
+映射使用精确 ID 查询，所有映射批次须 `result` 数组，`code` 存在时为 200，`nextPageToken` 为空串或不存在；状态/迭代响应缺少 projectId 时由批次补入，返回的项目若冲突则拒绝该批。无须查询的映射字段仍传空数组。详情同样检查业务成功与 ID 唯一匹配，缺少任何应刷新任务时该项报错。有 uniqueId 但项目前缀不唯一时不生成该项计划。
 
 Notion 页 ID 从 rows 的页面 URL 提取，按 schema 保留所有可写属性及 date 展开字段，省略的空字段规范为 null；按类型和 readOnly 标记排除计算/系统属性，未知属性类型停止批量准备。每个实际计划的补丁须属于可写 schema，初始化截止日期须有可写 date 字段。自定义 url/id 使用 userDefined 列；受控同步字段只在 inventory 入口解码一次。人工属性保护与写前/写后回读要求保持原协议。
 

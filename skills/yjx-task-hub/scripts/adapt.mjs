@@ -1,3 +1,11 @@
+// The TB CLI task.query renders absent executor, parent and dates as "" where search returns null.
+export function blankToNull(t) {
+  if (!t || typeof t !== 'object') return t;
+  const copy = { ...t };
+  for (const field of ['executorId', 'sprintId', 'parentTaskId', 'dueDate']) if (copy[field] === '') copy[field] = null;
+  return copy;
+}
+
 // Convert verified TB responses into coordinator inputs without guessing missing facts.
 export function adaptTasks({ tasks, statuses, sprints, members, projects, tbUserId, tbUserName }) {
   for (const [name, value] of Object.entries({ tasks, statuses, sprints, members, projects })) {
@@ -11,7 +19,7 @@ export function adaptTasks({ tasks, statuses, sprints, members, projects, tbUser
   const counts = new Map();
   for (const t of tasks) if (typeof t?.taskId === 'string') counts.set(t.taskId, (counts.get(t.taskId) ?? 0) + 1);
   const key = value => typeof value === 'string' && value.trim().length > 0;
-  return tasks.map(t => {
+  return tasks.map(blankToNull).map(t => {
     try {
       if (!/^[a-f0-9]{24}$/.test(t.taskId) || counts.get(t.taskId) !== 1) throw new Error('任务 ID 缺失或重复');
       if (typeof t.content !== 'string' || !t.content.trim() || !Object.hasOwn(t, 'executorId') || !(t.executorId === null || /^[a-f0-9]{24}$/.test(t.executorId)) || typeof t.isDone !== 'boolean' || typeof t.isArchived !== 'boolean') throw new Error('任务必需字段缺失');

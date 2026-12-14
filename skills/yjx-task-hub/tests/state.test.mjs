@@ -314,7 +314,7 @@ test('new manual intake cannot borrow a pending TB identity', async t => {
   assert.match(manual.key, /^MANUAL:/);
 });
 
-test('candidate window classifies standalone active items for auto-intake and keeps multi-sibling or tracked-parent groups for decision', () => {
+test('candidate window auto-intakes every child of an untracked parent and keeps tracked-parent groups for decision', () => {
   const fresh = task({ parentId: other, createdAt: new Date().toISOString(), updatedAt: '2020-01-01T00:00:00Z' });
   const single = candidateTasks([fresh], config, new Map(), {});
   assert.equal(single.candidates.length, 1);
@@ -326,8 +326,9 @@ test('candidate window classifies standalone active items for auto-intake and ke
   assert.equal(trackedParent.decisionGroups.length, 1);
   const sibling = task({ id: 'dddddddddddddddddddddddd', parentId: other, createdAt: new Date().toISOString() });
   const multi = candidateTasks([fresh, sibling], config, new Map(), {});
-  assert.deepEqual(multi.autoIntakeIds, []);
-  assert.deepEqual(multi.decisionGroups[0].taskIds, [id, 'dddddddddddddddddddddddd']);
+  assert.deepEqual(multi.autoIntakeIds, [id, 'dddddddddddddddddddddddd']);
+  assert.deepEqual(multi.untrackedParentAutoIntakes.map(item => item.taskId), [id, 'dddddddddddddddddddddddd']);
+  assert.equal(multi.decisionGroups.length, 0);
   assert.equal(candidateTasks([fresh], config, new Map([[`TB:${id}`, [page('已完成')]]]), {}).candidates.length, 0);
 });
 

@@ -11,7 +11,7 @@
 首次接入：
 
 1. 确认用户指定的 Notion 数据库；fetch 数据库和其 `collection://...` 数据源，核对目标与字段。目标已存在则复用；没有建库授权时只给出所需结构。
-2. 用 TB `GetUsersMe` 核实当前身份，仅提取身份核对所需的 `userId` 与姓名，不保存响应中的 accessCode 等认证信息。后续同步核对当前身份与配置一致，账号不符时停止，重新绑定属于迁移。
+2. 用 TB CLI `user.me`（见[读取入口](sync.md#tb-读取入口)）核实当前身份，仅提取身份核对所需的 `userId` 与姓名，不保存响应中的其他字段。后续同步核对当前身份与配置一致，账号不符时停止，重新绑定属于迁移。
 3. 若用户授权补齐字段，使用 Notion 当前 `update_data_source` schema，只添加缺失字段。MCP 的文本 DDL 类型是 `RICH_TEXT`，不是返回 SQLite 定义中的 `TEXT`。已有字段类型/选项异常时报告，不自动删改重建。
 4. 将以下结构的实际绑定通过 `--file <json-path>` 或 stdin 传给 `node <skill-dir>/scripts/hub.mjs init`。初始化拒绝覆盖既有 config/state；中途失败保留文件并核对后修复，不删除旧状态重来。
 
