@@ -53,6 +53,7 @@ stdout 是路径与元数据清单：每项 `source`、`input` 与 `tiles` 分�
 2. **派发隔离视觉子代理：**
    - 适用范围：预计持续截图、超长图多切片（`tiles`）全文转录、多帧视频抽帧或大批量社媒图文提取等上下文累积值得隔离的场景，或用户与更高优先级规则明确要求隔离时，启动上下文隔离的视觉子代理只回传文字观察。
    - 执行方式：`Start every subagent with a fresh context window (do not fork the current conversation).` 使用宿主原生子代理能力，以用户当前选定的可用视觉子模型派发（显式设 `fork_context:false` 或 `fork_turns:"none"`），一次附齐同一问题所需的 `input.path` 或 `tiles[].path`。
+   - 续用边界：同一组素材经历多轮精修复审且宿主支持 `send_input`/`send_message` 时，优先续用同一视觉子代理跟进，直至确认放行、切换独立图组或接近上下文上限。
 3. **高密度文字与长图分片读取规程（直接看图与子代理共用）：**
    - 读取长图分片（`tiles`）或高密度文字图片时，调用 `view_image` 必须显式传 `detail: "original"` 保留原始分辨率，并在单轮内批量并行加载所需分片，禁止逐片串行耗费数十轮，也禁止在模型内手写二次放大裁图脚本。
 
