@@ -399,9 +399,9 @@ test("extract-session-evidence trusts structured command_execution exitCode and 
   // Metadata-only commands mentioning SKILL.md must not be classified as skill reads
   insertItem.run("item-3", threadId, "run-1", "pt-1", 1000003, "command_execution", "completed", "2026-11-29T00:00:15Z",
     JSON.stringify({
-      input: "wc -lc /Users/demo/skills/yjx-comic-video/SKILL.md && ls -la /Users/demo/skills/yjx-retro/SKILL.md",
+      input: "wc -lc /Users/demo/skills/yjx-unslop/SKILL.md && ls -la /Users/demo/skills/yjx-retro/SKILL.md",
       exitCode: 0,
-      output: "100 5000 /Users/demo/skills/yjx-comic-video/SKILL.md",
+      output: "100 5000 /Users/demo/skills/yjx-unslop/SKILL.md",
       startedAt: "2026-11-29T00:00:12Z",
     }));
   // Actual content read must still be recorded as skill read
@@ -449,7 +449,7 @@ test("extract-session-evidence trusts structured command_execution exitCode and 
 
   const readPaths = analysis.skills.fileReads.flatMap((o) => o.paths || []);
   assert.ok(readPaths.some((p) => p.includes("writing-for-agents/SKILL.md")));
-  assert.ok(!readPaths.some((p) => p.includes("yjx-comic-video/SKILL.md")));
+  assert.ok(!readPaths.some((p) => p.includes("yjx-unslop/SKILL.md")));
   assert.ok(!readPaths.some((p) => p.includes("yjx-retro/SKILL.md")));
 
   const subReport = JSON.parse(
