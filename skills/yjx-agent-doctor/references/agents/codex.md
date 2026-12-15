@@ -29,6 +29,10 @@ Multi-agent 需要同时满足模型/协议声明、运行时 feature 和会话�
 
 恢复旧会话或跨实例切换后，请求端点与所选服务或登录方式不符时，读取[绑定取证、迁移与隔离交接](codex-provider-routing.md)。分别核对宿主实例、凭据和原生会话的 provider，再按当前版本选择恢复方式；隔离实例同时验收用户资源继承及副本维护责任。
 
+### 压缩与缓存用量
+
+配置自定义 Provider 的远程压缩，或核查某次压缩是否命中缓存时，读取[远程压缩与缓存核查](codex-compaction.md)，使用其中的只读入口按压缩响应 ID 提取用量。
+
 ## 工具参数格式
 
 当错误类似 `tool exec invoked with incompatible payload`，先定位实际声明的工具及其输入契约：
