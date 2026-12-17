@@ -22,7 +22,7 @@ const LIMITS = {
   maxDeferredPerScope: 100,
   maxStoredSessions: 10,
   maxDedupIds: 60,
-  maxRelatedFiles: 10,
+  maxRelatedFiles: 50,
   summaryMaxChars: 200,
   reasonMaxChars: 240,
   lockStaleMs: 30_000,
@@ -74,17 +74,174 @@ function compactText(text, maxChars) {
   return String(text ?? "").replace(/\s+/g, " ").trim().slice(0, maxChars);
 }
 
+function compactTextWithMeta(text, maxChars) {
+  const normalized = String(text ?? "").replace(/\s+/g, " ").trim();
+  const value = normalized.slice(0, maxChars);
+  return { value, truncated: normalized.length > maxChars, originalLength: normalized.length };
+}
+
 function uniqueShortList(items, maxItems) {
+  return uniqueShortListWithOverflow(items, maxItems).items;
+}
+
+function uniqueShortListWithOverflow(items, maxItems) {
   const out = [];
+  const truncated = [];
   const seen = new Set();
   for (const raw of items || []) {
     const val = String(raw || "").trim();
     if (!val || seen.has(val)) continue;
     seen.add(val);
-    out.push(val);
-    if (out.length >= maxItems) break;
+    if (out.length < maxItems) out.push(val);
+    else truncated.push(val);
   }
-  return out;
+  return { items: out, truncated };
+}
+
+function normalizeMatchPath(rawPath) {
+  const slashNorm = String(rawPath || "").trim().replace(/\\/g, "/");
+  const isUnc = /^\/\/[^/]/.test(slashNorm);
+  let norm = slashNorm
+    .replace(/\/+/g, "/")
+    .replace(/^\.\//, "")
+    .replace(/\/+$/, "");
+  if (isUnc) norm = `/${norm}`;
+  if (/^[A-Za-z]:\//.test(norm)) {
+    norm = `${norm[0].toLowerCase()}${norm.slice(1)}`;
+  }
+  return norm;
+}
+
+function isWinAbsolutePath(rawPath) {
+  const s = String(rawPath || "").trim();
+  return /^[A-Za-z]:[\\/]/.test(s) || /^(?:\\\\|\/\/)[^\\/]/.test(s);
+}
+
+function isAnyAbsolutePath(rawPath) {
+  return path.isAbsolute(String(rawPath || "").trim()) || isWinAbsolutePath(rawPath);
+}
+
+function realpathWithFallback(targetPath) {
+  const resolved = path.resolve(targetPath);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    const tail = [];
+    let cur = resolved;
+    while (true) {
+      const parent = path.dirname(cur);
+      if (parent === cur) return resolved;
+      tail.unshift(path.basename(cur));
+      cur = parent;
+      try {
+        return path.join(fs.realpathSync(cur), ...tail);
+      } catch {}
+    }
+  }
+}
+
+function normalizeComparableAbs(absPath) {
+  const norm = normalizeMatchPath(absPath);
+  if (!norm) return null;
+  const isWinStyle = /^[a-z]:\//.test(norm) || /^\/\/[^/]/.test(norm);
+  if (isWinStyle || process.platform === "win32") return norm.toLowerCase();
+  return norm;
+}
+
+function resolveRelativeUnderRoot(rootPath, relPath) {
+  const rootNorm = normalizeMatchPath(rootPath);
+  const relNorm = normalizeMatchPath(relPath);
+  if (!rootNorm || !relNorm) return null;
+  if (/^[a-z]:\//.test(rootNorm) || /^\/\/[^/]/.test(rootNorm)) {
+    const joined = path.win32.resolve(rootNorm.replace(/\//g, "\\"), relNorm.replace(/\//g, "\\"));
+    return normalizeComparableAbs(joined);
+  }
+  return normalizeComparableAbs(realpathWithFallback(path.resolve(rootNorm, relNorm)));
+}
+
+function canonicalizeMatchPath(rawPath, baseRoot) {
+  const trimmed = String(rawPath || "").trim();
+  const norm = normalizeMatchPath(trimmed);
+  if (!norm) return { abs: null, rel: null, unverified: false };
+  if (isAnyAbsolutePath(trimmed)) {
+    const resolved = isWinAbsolutePath(trimmed)
+      ? path.win32.resolve(trimmed.replace(/\//g, "\\"))
+      : realpathWithFallback(trimmed);
+    const abs = normalizeComparableAbs(resolved);
+    return { abs, rel: null, unverified: false };
+  }
+  if (baseRoot) {
+    return {
+      abs: resolveRelativeUnderRoot(baseRoot, norm),
+      rel: norm,
+      unverified: false,
+    };
+  }
+  return { abs: null, rel: norm, unverified: true };
+}
+
+function pathMatchesOrContains(a, b) {
+  if (!a || !b) return false;
+  return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+}
+
+function normalizeCommitHash(raw) {
+  const s = compactText(raw, 64).toLowerCase();
+  return s || null;
+}
+
+function resolveGitCommitFull(cwd, sha) {
+  if (!cwd || !sha || !/^[0-9a-f]{4,40}$/i.test(sha)) return null;
+  const full = gitOutput(cwd, ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`]);
+  return full && /^[0-9a-f]{40}$/i.test(full) ? full.toLowerCase() : null;
+}
+
+function commitMatches(entryCommit, queryCommit, resolveFull = null) {
+  if (!queryCommit) return true;
+  const ec = normalizeCommitHash(entryCommit);
+  const qc = normalizeCommitHash(queryCommit);
+  if (!ec || !qc) return false;
+  if (ec === qc) return true;
+  const ecFull = resolveFull ? resolveFull(ec) : null;
+  const qcFull = resolveFull ? resolveFull(qc) : null;
+  if (ecFull && qcFull) return ecFull === qcFull;
+  if (ecFull && qc.length >= 4 && ecFull.startsWith(qc)) return true;
+  if (qcFull && ec.length >= 4 && qcFull === ec) return true;
+  return qc.length >= 4 && ec.startsWith(qc);
+}
+
+function matchTouchedFiles(entryFiles, touchedFiles, entryBaseRoot, queryBaseRoot) {
+  if (!touchedFiles?.length || !entryFiles?.length) return [];
+  const touchedCanonical = touchedFiles.map((t) => canonicalizeMatchPath(t, queryBaseRoot));
+  const matched = [];
+  for (const file of entryFiles) {
+    const entryForm = canonicalizeMatchPath(file, entryBaseRoot);
+    if (!entryForm.abs) continue;
+    const isHit = touchedCanonical.some((touchedForm) => {
+      if (!touchedForm.abs) return false;
+      return pathMatchesOrContains(entryForm.abs, touchedForm.abs);
+    });
+    if (isHit) matched.push(file);
+  }
+  return uniqueShortList(matched, LIMITS.maxRelatedFiles);
+}
+
+function effectiveVerificationSignature(files, target, baseRoot, cleared) {
+  if (cleared) return ["<cleared>"];
+  const source = files?.length ? files : parseTargetFileCandidates(target);
+  const sig = source.map((f) => {
+    const form = canonicalizeMatchPath(f, baseRoot);
+    return form.abs ? `abs:${form.abs}` : `rel:${form.rel || normalizeMatchPath(f)}`;
+  });
+  return uniqueShortList(sig, LIMITS.maxRelatedFiles).sort();
+}
+
+function sameStringArray(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
 }
 
 function parseTargetFileCandidates(target) {
@@ -121,12 +278,12 @@ function readKnownProjectRoots(stateDir) {
 }
 
 function resolveGlobalBaseRoot({ relPaths, resolvedBaseRoot, prevBaseRoot, stateDir }) {
-  const cleanRel = (relPaths || []).filter((f) => f && !path.isAbsolute(f));
+  const cleanRel = (relPaths || []).filter((f) => f && !isAnyAbsolutePath(f));
   if (cleanRel.length === 0) {
-    return resolvedBaseRoot || prevBaseRoot || null;
+    return prevBaseRoot || resolvedBaseRoot || null;
   }
   const candidates = uniqueShortList(
-    [resolvedBaseRoot, prevBaseRoot, SKILLS_REPO_ROOT, ...readKnownProjectRoots(stateDir)],
+    [prevBaseRoot, resolvedBaseRoot, SKILLS_REPO_ROOT, ...readKnownProjectRoots(stateDir)],
     200
   );
   for (const root of candidates) {
@@ -134,7 +291,15 @@ function resolveGlobalBaseRoot({ relPaths, resolvedBaseRoot, prevBaseRoot, state
       return root;
     }
   }
-  return resolvedBaseRoot || prevBaseRoot || null;
+  return prevBaseRoot || resolvedBaseRoot || null;
+}
+
+function qualifyRelPathsForCrossRootMerge(prevFiles, prevBaseRoot, nextBaseRoot) {
+  if (!prevFiles?.length || !prevBaseRoot) return prevFiles || [];
+  if (nextBaseRoot && normalizeComparableAbs(prevBaseRoot) === normalizeComparableAbs(nextBaseRoot)) {
+    return prevFiles;
+  }
+  return prevFiles.map((f) => (isAnyAbsolutePath(f) ? f : path.resolve(prevBaseRoot, f)));
 }
 
 function daysBetween(isoA, isoB) {
@@ -323,6 +488,7 @@ export function recordCandidate({
   summary,
   sessionId,
   relatedFiles = [],
+  replaceFiles = false,
   safety = false,
   nowIso = new Date().toISOString(),
 }) {
@@ -331,10 +497,22 @@ export function recordCandidate({
   if (!sessionId) throw new Error("--session-id is required");
   const resolvedDir = getStateDir(stateDir);
   const project = scope === "project" ? resolveProjectIdentity(cwd) : null;
-  const resolvedBaseRoot = scope === "global" ? path.resolve(cwd || process.cwd()) : null;
+  const resolvedBaseRoot = scope === "global" ? resolveProjectIdentity(cwd).root : null;
   const cleanKey = compactText(patternKey, 120);
-  const cleanSummary = compactText(summary, LIMITS.summaryMaxChars);
-  const cleanFiles = uniqueShortList(relatedFiles, LIMITS.maxRelatedFiles);
+  const summaryMeta = compactTextWithMeta(summary, LIMITS.summaryMaxChars);
+  const cleanSummary = summaryMeta.value;
+  const initialFiles = uniqueShortListWithOverflow(relatedFiles, LIMITS.maxRelatedFiles);
+  const cleanFiles = initialFiles.items;
+  const buildWarnings = (droppedFiles) => {
+    const warnings = [];
+    if (summaryMeta.truncated) {
+      warnings.push(`summary truncated from ${summaryMeta.originalLength} to ${LIMITS.summaryMaxChars} chars`);
+    }
+    if (droppedFiles.length) {
+      warnings.push(`relatedFiles exceeded maxRelatedFiles=${LIMITS.maxRelatedFiles}; dropped ${droppedFiles.length} path(s)`);
+    }
+    return warnings;
+  };
 
   return withLockedLedger({
     stateDir: resolvedDir,
@@ -365,7 +543,13 @@ export function recordCandidate({
           lastSeen: nowIso,
         };
         ledger.candidates.push(entry);
-        return { action: "created", entry };
+        const warnings = buildWarnings(initialFiles.truncated);
+        return {
+          action: "created",
+          entry,
+          ...(initialFiles.truncated.length ? { truncatedFiles: initialFiles.truncated } : {}),
+          ...(warnings.length ? { warnings } : {}),
+        };
       }
 
       const seen = new Set(existing.seenSessionIds || existing.sessions || []);
@@ -378,18 +562,48 @@ export function recordCandidate({
       }
       existing.summary = cleanSummary;
       existing.safety = Boolean(existing.safety || safety);
-      existing.relatedFiles = uniqueShortList([...(existing.relatedFiles || []), ...cleanFiles], LIMITS.maxRelatedFiles);
+      const prevFiles = existing.relatedFiles || [];
+      const existingBaseRoot = existing.baseRoot || null;
+      const hasLegacyUnrootedFiles = !existingBaseRoot && prevFiles.some((f) => !isAnyAbsolutePath(f));
+      const incomingForMerge =
+        scope === "global" &&
+        !replaceFiles &&
+        resolvedBaseRoot &&
+        ((existingBaseRoot && normalizeComparableAbs(existingBaseRoot) !== normalizeComparableAbs(resolvedBaseRoot)) ||
+          hasLegacyUnrootedFiles)
+          ? qualifyRelPathsForCrossRootMerge(relatedFiles, resolvedBaseRoot, existingBaseRoot)
+          : relatedFiles;
+      const merged = uniqueShortListWithOverflow(
+        replaceFiles ? relatedFiles : [...prevFiles, ...incomingForMerge],
+        LIMITS.maxRelatedFiles
+      );
+      existing.relatedFiles = merged.items;
       if (scope === "global") {
-        const nextBaseRoot = resolveGlobalBaseRoot({
-          relPaths: existing.relatedFiles,
-          resolvedBaseRoot,
-          prevBaseRoot: existing.baseRoot || null,
-          stateDir: resolvedDir,
-        });
+        let nextBaseRoot;
+        if (replaceFiles) {
+          nextBaseRoot = resolvedBaseRoot;
+        } else if (existingBaseRoot) {
+          nextBaseRoot = existingBaseRoot;
+        } else if (hasLegacyUnrootedFiles) {
+          nextBaseRoot = null;
+        } else {
+          nextBaseRoot = resolveGlobalBaseRoot({
+            relPaths: existing.relatedFiles,
+            resolvedBaseRoot,
+            prevBaseRoot: null,
+            stateDir: resolvedDir,
+          });
+        }
         if (nextBaseRoot) existing.baseRoot = nextBaseRoot;
       }
       existing.lastSeen = nowIso;
-      return { action: isNewSession ? "incremented" : "idempotent", entry: existing };
+      const warnings = buildWarnings(merged.truncated);
+      return {
+        action: isNewSession ? "incremented" : "idempotent",
+        entry: existing,
+        ...(merged.truncated.length ? { truncatedFiles: merged.truncated } : {}),
+        ...(warnings.length ? { warnings } : {}),
+      };
     },
   });
 }
@@ -405,6 +619,8 @@ export function recordDecision({
   reason = null,
   sessionId = null,
   relatedFiles = [],
+  replaceFiles = false,
+  commit = null,
   nowIso = new Date().toISOString(),
 }) {
   if (!patternKey) throw new Error("--pattern-key is required");
@@ -414,8 +630,15 @@ export function recordDecision({
   if (!summary) throw new Error("--summary is required");
   const resolvedDir = getStateDir(stateDir);
   const project = scope === "project" ? resolveProjectIdentity(cwd) : null;
-  const resolvedBaseRoot = scope === "global" ? path.resolve(cwd || process.cwd()) : null;
+  const resolvedBaseRoot = scope === "global" ? resolveProjectIdentity(cwd).root : null;
   const cleanKey = compactText(patternKey, 120);
+  const summaryMeta = compactTextWithMeta(summary, LIMITS.summaryMaxChars);
+  const reasonMeta = reason ? compactTextWithMeta(reason, LIMITS.reasonMaxChars) : null;
+  const rawCommit = commit ? compactText(commit, 64) : null;
+  const commitResolveRoot = scope === "project" ? project?.root : resolvedBaseRoot;
+  const cleanCommit = rawCommit
+    ? resolveGitCommitFull(commitResolveRoot, rawCommit) || rawCommit
+    : null;
 
   return withLockedLedger({
     stateDir: resolvedDir,
@@ -428,34 +651,98 @@ export function recordDecision({
         [...(prev?.sessions || []), ...(sessionId ? [sessionId] : [])],
         LIMITS.maxStoredSessions
       );
-      const mergedRelatedFiles = uniqueShortList(
-        [...(prev?.relatedFiles || []), ...relatedFiles],
+      const prevBaseRoot = prev?.baseRoot || null;
+      const prevEffectiveFiles = prev?.relatedFilesCleared
+        ? []
+        : prev?.relatedFiles?.length
+          ? prev.relatedFiles
+          : parseTargetFileCandidates(prev?.target);
+      const hasLegacyUnrootedFiles =
+        !prevBaseRoot && prevEffectiveFiles.some((f) => !isAnyAbsolutePath(f));
+      const incomingFiles =
+        scope === "global" &&
+        !replaceFiles &&
+        resolvedBaseRoot &&
+        ((prevBaseRoot && normalizeComparableAbs(prevBaseRoot) !== normalizeComparableAbs(resolvedBaseRoot)) ||
+          hasLegacyUnrootedFiles)
+          ? qualifyRelPathsForCrossRootMerge(relatedFiles, resolvedBaseRoot, prevBaseRoot)
+          : relatedFiles;
+      const mergedFilesResult = uniqueShortListWithOverflow(
+        replaceFiles ? relatedFiles : [...(prev?.relatedFiles || []), ...incomingFiles],
         LIMITS.maxRelatedFiles
       );
+      const mergedRelatedFiles = mergedFilesResult.items;
       const relPaths = uniqueShortList(
         [...mergedRelatedFiles, ...parseTargetFileCandidates(target)],
         LIMITS.maxRelatedFiles
-      ).filter((f) => !path.isAbsolute(f));
-      const entryBaseRoot =
-        scope === "global"
-          ? resolveGlobalBaseRoot({
+      ).filter((f) => !isAnyAbsolutePath(f));
+      let entryBaseRoot = prevBaseRoot;
+      if (scope === "global") {
+        if (replaceFiles) {
+          entryBaseRoot = resolvedBaseRoot;
+        } else if (prevBaseRoot) {
+          entryBaseRoot = prevBaseRoot;
+        } else if (hasLegacyUnrootedFiles) {
+          entryBaseRoot = null;
+        } else {
+          entryBaseRoot = resolveGlobalBaseRoot({
               relPaths,
               resolvedBaseRoot,
-              prevBaseRoot: prev?.baseRoot || null,
+              prevBaseRoot: null,
               stateDir: resolvedDir,
-            })
-          : prev?.baseRoot || null;
+            });
+        }
+      }
+      const nextCommit = cleanCommit || prev?.commit || null;
+      const prevCommitComparable = prev?.commit
+        ? resolveGitCommitFull(commitResolveRoot, prev.commit) || normalizeCommitHash(prev.commit)
+        : null;
+      const nextTarget = target ? compactText(target, 200) : prev?.target || null;
+      const relatedFilesCleared =
+        mergedRelatedFiles.length > 0 ? false : Boolean(replaceFiles || prev?.relatedFilesCleared);
+      const prevEffectiveSig = prev
+        ? effectiveVerificationSignature(
+            prev.relatedFiles || [],
+            prev.target || null,
+            scope === "global" ? prevBaseRoot : project?.root || null,
+            Boolean(prev.relatedFilesCleared)
+          )
+        : [];
+      const nextEffectiveSig = effectiveVerificationSignature(
+        mergedRelatedFiles,
+        nextTarget,
+        scope === "global" ? entryBaseRoot : project?.root || null,
+        relatedFilesCleared
+      );
+      const verificationTargetChanged = Boolean(
+        prev &&
+          decision === "applied" &&
+          ((cleanCommit && normalizeCommitHash(cleanCommit) !== prevCommitComparable) ||
+            !sameStringArray(prevEffectiveSig, nextEffectiveSig) ||
+            Boolean(relatedFilesCleared) !== Boolean(prev.relatedFilesCleared) ||
+            (scope === "global" &&
+              normalizeComparableAbs(prevBaseRoot || "") !== normalizeComparableAbs(entryBaseRoot || "")) ||
+            (target && nextTarget !== (prev.target || null)) ||
+            (prev.decision && prev.decision !== "applied"))
+      );
       const entry = {
         patternKey: cleanKey,
         decision,
-        summary: compactText(summary, LIMITS.summaryMaxChars),
-        target: target ? compactText(target, 200) : prev?.target || null,
-        reason: reason ? compactText(reason, LIMITS.reasonMaxChars) : prev?.reason || null,
+        summary: summaryMeta.value,
+        target: nextTarget,
+        reason: reasonMeta ? reasonMeta.value : prev?.reason || null,
         relatedFiles: mergedRelatedFiles,
+        ...(relatedFilesCleared ? { relatedFilesCleared: true } : {}),
+        ...(nextCommit ? { commit: nextCommit } : {}),
         ...(entryBaseRoot ? { baseRoot: entryBaseRoot } : {}),
         sessions,
         decidedAt: nowIso,
-        followThrough: decision === "applied" ? prev?.followThrough || null : undefined,
+        followThrough:
+          decision === "applied"
+            ? verificationTargetChanged
+              ? null
+              : prev?.followThrough || null
+            : undefined,
       };
       if (idx >= 0) ledger.decisions[idx] = entry;
       else ledger.decisions.push(entry);
@@ -464,7 +751,24 @@ export function recordDecision({
       if (decision === "applied" || decision === "rejected") {
         ledger.candidates = ledger.candidates.filter((c) => c.patternKey !== cleanKey);
       }
-      return { action: idx >= 0 ? "updated" : "recorded", entry };
+      const warnings = [];
+      if (summaryMeta.truncated) {
+        warnings.push(`summary truncated from ${summaryMeta.originalLength} to ${LIMITS.summaryMaxChars} chars`);
+      }
+      if (reasonMeta?.truncated) {
+        warnings.push(`reason truncated from ${reasonMeta.originalLength} to ${LIMITS.reasonMaxChars} chars`);
+      }
+      if (mergedFilesResult.truncated.length) {
+        warnings.push(
+          `relatedFiles exceeded maxRelatedFiles=${LIMITS.maxRelatedFiles}; dropped ${mergedFilesResult.truncated.length} path(s)`
+        );
+      }
+      return {
+        action: idx >= 0 ? "updated" : "recorded",
+        entry,
+        ...(mergedFilesResult.truncated.length ? { truncatedFiles: mergedFilesResult.truncated } : {}),
+        ...(warnings.length ? { warnings } : {}),
+      };
     },
   });
 }
@@ -540,10 +844,38 @@ export function queryLedger({
   cwd = process.cwd(),
   limit = 10,
   minSessions = LIMITS.defaultMinSessionsToPromote,
+  touchedFiles = [],
+  pendingOnly = false,
+  commit = null,
+  commits = [],
   nowIso = new Date().toISOString(),
 }) {
+  if (!Number.isInteger(limit) || limit < 1) {
+    throw new Error(`--limit must be a positive integer, got: ${limit}`);
+  }
+  if (!Number.isInteger(minSessions) || minSessions < 1) {
+    throw new Error(`--min-sessions must be a positive integer, got: ${minSessions}`);
+  }
   const resolvedDir = getStateDir(stateDir);
-  const project = scope === "global" ? null : resolveProjectIdentity(cwd);
+  const workspaceIdentity = resolveProjectIdentity(cwd);
+  const project = scope === "global" ? null : workspaceIdentity;
+  const queryBaseRoot = workspaceIdentity.root;
+  const cleanTouched = uniqueShortList(touchedFiles, 200);
+  const commitFilterList = uniqueShortList(
+    [...(Array.isArray(commits) ? commits : []), ...(commit ? [commit] : [])]
+      .map((c) => normalizeCommitHash(c))
+      .filter(Boolean),
+    50
+  );
+  const commitResolveCache = new Map();
+  const resolveCommitInRoot = (root, sha) => {
+    if (!root || !sha) return null;
+    const key = `${root}|${sha}`;
+    if (!commitResolveCache.has(key)) {
+      commitResolveCache.set(key, resolveGitCommitFull(root, sha));
+    }
+    return commitResolveCache.get(key);
+  };
   const scopesToLoad = [];
   if (scope === "project" || scope === "all") {
     scopesToLoad.push({
@@ -615,9 +947,11 @@ export function queryLedger({
           resurfaceReady: ageDays >= LIMITS.deferredResurfaceDays,
         });
       } else if (d.decision === "applied") {
-        const filesToCheck = d.relatedFiles?.length
-          ? d.relatedFiles
-          : parseTargetFileCandidates(d.target);
+        const filesToCheck = d.relatedFilesCleared
+          ? []
+          : d.relatedFiles?.length
+            ? d.relatedFiles
+            : parseTargetFileCandidates(d.target);
         const entryBase = target.scope === "global" ? d.baseRoot || null : target.baseRoot;
         const { missing: missingFiles, unverified: unverifiedFiles } = checkEntryFiles(
           filesToCheck,
@@ -626,12 +960,21 @@ export function queryLedger({
           cwd,
           knownGlobalRoots
         );
+        const matchedTouchedFiles = matchTouchedFiles(filesToCheck, cleanTouched, entryBase, queryBaseRoot);
+        const matchedCommit =
+          !commitFilterList.length ||
+          commitFilterList.some((qc) =>
+            commitMatches(d.commit, qc, (sha) => resolveCommitInRoot(queryBaseRoot, sha))
+          );
+        if (!matchedCommit) continue;
         followThrough.push({
           scope: target.scope,
           patternKey: d.patternKey,
           summary: d.summary,
           target: d.target,
+          commit: d.commit || null,
           relatedFiles: d.relatedFiles || [],
+          ...(cleanTouched.length ? { matchedTouchedFiles } : {}),
           decidedAt: d.decidedAt,
           missingFiles,
           unverifiedFiles,
@@ -642,16 +985,34 @@ export function queryLedger({
   }
 
   followThrough.sort((a, b) => String(b.decidedAt || "").localeCompare(String(a.decidedAt || "")));
+  let filteredFollowThrough = followThrough;
+  if (pendingOnly) {
+    filteredFollowThrough = filteredFollowThrough.filter((f) => !f.followThrough);
+  }
+  if (cleanTouched.length) {
+    filteredFollowThrough = filteredFollowThrough.filter((f) => (f.matchedTouchedFiles || []).length > 0);
+  }
   return {
     stateDir: resolvedDir,
     project,
+    ...(pendingOnly || cleanTouched.length || commitFilterList.length
+      ? {
+          filters: {
+            pendingOnly: Boolean(pendingOnly),
+            touchedFiles: cleanTouched,
+            ...(commitFilterList.length === 1 ? { commit: commitFilterList[0] } : {}),
+            ...(commitFilterList.length ? { commits: commitFilterList } : {}),
+          },
+        }
+      : {}),
     limits: {
       minSessionsToPromote: minSessions,
       candidateTtlDays: LIMITS.candidateTtlDays,
       rejectedTtlDays: LIMITS.rejectedTtlDays,
       maxCandidatesPerScope: LIMITS.maxCandidatesPerScope,
+      maxRelatedFiles: LIMITS.maxRelatedFiles,
     },
-    followThrough: followThrough.slice(0, limit),
+    followThrough: filteredFollowThrough.slice(0, limit),
     readyCandidates: readyCandidates.slice(0, limit),
     activeCandidates: activeCandidates.slice(0, limit),
     deferredItems: deferredItems.slice(0, limit),
@@ -665,6 +1026,16 @@ function formatQueryMarkdown(res) {
     lines.push(`- Project: \`${res.project.name}\` (\`${res.project.projectKey}\`, root: \`${res.project.root}\`)`);
   }
   lines.push(`- State dir: \`${res.stateDir}\``);
+  if (res.filters?.pendingOnly || res.filters?.touchedFiles?.length || res.filters?.commits?.length || res.filters?.commit) {
+    const parts = [];
+    if (res.filters.pendingOnly) parts.push("pendingOnly=true");
+    const commitDisplay = res.filters.commits?.length
+      ? res.filters.commits.join(", ")
+      : res.filters.commit || "";
+    if (commitDisplay) parts.push(`commit=${commitDisplay}`);
+    if (res.filters.touchedFiles?.length) parts.push(`touch=${res.filters.touchedFiles.join(", ")}`);
+    lines.push(`- Filters: ${parts.join(" | ")}`);
+  }
   lines.push("");
 
   lines.push("## Follow-through (Recent Applied)");
@@ -674,8 +1045,10 @@ function formatQueryMarkdown(res) {
     for (const f of res.followThrough) {
       const miss = f.missingFiles.length ? ` | missingFiles=${f.missingFiles.join(", ")}` : "";
       const unv = f.unverifiedFiles?.length ? ` | unverifiedFiles=${f.unverifiedFiles.join(", ")}` : "";
+      const commitNote = f.commit ? ` | commit=${f.commit}` : "";
+      const touchNote = f.matchedTouchedFiles?.length ? ` | matchedTouch=${f.matchedTouchedFiles.join(", ")}` : "";
       const prev = f.followThrough ? ` | prevCheck=${f.followThrough.status}` : "";
-      lines.push(`- [${f.scope}] \`${f.patternKey}\`: ${f.summary} (target: \`${f.target || "n/a"}\`, at ${f.decidedAt}${miss}${unv}${prev})`);
+      lines.push(`- [${f.scope}] \`${f.patternKey}\`: ${f.summary} (target: \`${f.target || "n/a"}\`, at ${f.decidedAt}${commitNote}${touchNote}${miss}${unv}${prev})`);
     }
   }
   lines.push("");
@@ -711,26 +1084,68 @@ function formatQueryMarkdown(res) {
 
 function parseCliArgs(argv) {
   const [command, ...rest] = argv;
-  const opts = { files: [] };
+  const opts = { files: [], touchedFiles: [], commits: [] };
+  const knownFlags = new Set([
+    "--safety",
+    "--json",
+    "--replace-files",
+    "--pending-only",
+    "--file",
+    "--touch",
+    "--commit",
+    "--state-dir",
+    "--scope",
+    "--cwd",
+    "--pattern-key",
+    "--summary",
+    "--session-id",
+    "--decision",
+    "--target",
+    "--reason",
+    "--status",
+    "--note",
+    "--limit",
+    "--min-sessions",
+    "--format",
+    "--help",
+    "-h",
+  ]);
+  const needVal = (flag, idx) => {
+    const val = rest[idx];
+    if (val === undefined || knownFlags.has(val)) throw new Error(`${flag} requires a value`);
+    return val;
+  };
+  const needPositiveInt = (flag, idx) => {
+    const raw = needVal(flag, idx);
+    const num = Number(raw);
+    if (!Number.isInteger(num) || num < 1) {
+      throw new Error(`${flag} must be a positive integer, got: ${raw}`);
+    }
+    return num;
+  };
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i];
     if (arg === "--safety") opts.safety = true;
     else if (arg === "--json") opts.json = true;
-    else if (arg === "--file") opts.files.push(rest[++i]);
-    else if (arg === "--state-dir") opts.stateDir = rest[++i];
-    else if (arg === "--scope") opts.scope = rest[++i];
-    else if (arg === "--cwd") opts.cwd = rest[++i];
-    else if (arg === "--pattern-key") opts.patternKey = rest[++i];
-    else if (arg === "--summary") opts.summary = rest[++i];
-    else if (arg === "--session-id") opts.sessionId = rest[++i];
-    else if (arg === "--decision") opts.decision = rest[++i];
-    else if (arg === "--target") opts.target = rest[++i];
-    else if (arg === "--reason") opts.reason = rest[++i];
-    else if (arg === "--status") opts.status = rest[++i];
-    else if (arg === "--note") opts.note = rest[++i];
-    else if (arg === "--limit") opts.limit = Number(rest[++i]);
-    else if (arg === "--min-sessions") opts.minSessions = Number(rest[++i]);
-    else if (arg === "--format") opts.format = rest[++i];
+    else if (arg === "--replace-files") opts.replaceFiles = true;
+    else if (arg === "--pending-only") opts.pendingOnly = true;
+    else if (arg === "--file") opts.files.push(needVal(arg, ++i));
+    else if (arg === "--touch") opts.touchedFiles.push(needVal(arg, ++i));
+    else if (arg === "--commit") opts.commits.push(needVal(arg, ++i));
+    else if (arg === "--state-dir") opts.stateDir = needVal(arg, ++i);
+    else if (arg === "--scope") opts.scope = needVal(arg, ++i);
+    else if (arg === "--cwd") opts.cwd = needVal(arg, ++i);
+    else if (arg === "--pattern-key") opts.patternKey = needVal(arg, ++i);
+    else if (arg === "--summary") opts.summary = needVal(arg, ++i);
+    else if (arg === "--session-id") opts.sessionId = needVal(arg, ++i);
+    else if (arg === "--decision") opts.decision = needVal(arg, ++i);
+    else if (arg === "--target") opts.target = needVal(arg, ++i);
+    else if (arg === "--reason") opts.reason = needVal(arg, ++i);
+    else if (arg === "--status") opts.status = needVal(arg, ++i);
+    else if (arg === "--note") opts.note = needVal(arg, ++i);
+    else if (arg === "--limit") opts.limit = needPositiveInt(arg, ++i);
+    else if (arg === "--min-sessions") opts.minSessions = needPositiveInt(arg, ++i);
+    else if (arg === "--format") opts.format = needVal(arg, ++i);
     else if (arg === "--help" || arg === "-h") opts.help = true;
     else throw new Error(`Unknown argument: ${arg}`);
   }
@@ -755,9 +1170,12 @@ Options:
   --format <md|json>     Output format (default: md; --json also outputs JSON)
   --limit <n>            Max items per section (default: 10)
   --min-sessions <n>     Distinct-session promotion threshold (default: 2)
+  --pending-only         Only return applied decisions whose followThrough is still null
+  --commit <sha>         Filter followThrough by commit SHA or short prefix (repeatable)
+  --touch <path>         Filter followThrough to decisions touching this file or directory (repeatable)
 
 Example:
-  node retro-ledger.mjs query --cwd /path/to/repo --format json`,
+  node retro-ledger.mjs query --cwd /path/to/repo --pending-only --touch src/app.js --format json`,
   "record-candidate": `Usage: retro-ledger.mjs record-candidate --pattern-key <slug> --summary <text> --session-id <id> [options]
 
 Idempotently record or increment a weak-signal candidate.
@@ -771,6 +1189,7 @@ Options:
   --scope <scope>        project | global (default: project)
   --cwd <dir>            Working directory for project identity
   --file <path>          Related file path (repeatable)
+  --replace-files        Replace stored relatedFiles instead of appending to existing ones
   --safety               Mark as high-risk safety item (promotes immediately)
   --state-dir <dir>      Override state dir
 
@@ -789,7 +1208,9 @@ Options:
   --target <text>        Target file(s) or artifact modified/considered
   --reason <text>        Rationale (especially for deferred/rejected)
   --session-id <id>      Session/thread ID
+  --commit <sha>         Git commit SHA or short hash where this decision landed
   --file <path>          Related file path for staleness/follow-through checks (repeatable)
+  --replace-files        Replace stored relatedFiles instead of appending to existing ones
   --scope <scope>        project | global (default: project)
   --cwd <dir>            Working directory for project identity
   --state-dir <dir>      Override state dir
@@ -834,6 +1255,9 @@ Common options:
   --cwd <dir>        Working directory for project identity
   --format <md|json> Output format (query defaults to md)
   --limit <n>        query: max follow-through, candidate and deferred entries per list (default 10)
+  --pending-only     query: only return unverified (null) followThrough entries
+  --commit <sha>     Commit hash (record-decision: store; query: filter followThrough by SHA/prefix)
+  --touch <path>     query: filter followThrough by touched file/directory (repeatable)
   --pattern-key <k>  Pattern slug (record-candidate / record-decision / mark-followthrough)
   --summary <text>   Summary text (record-candidate / record-decision)
   --session-id <id>  Session/thread ID (record-candidate / record-decision)
@@ -841,6 +1265,7 @@ Common options:
   --status <val>     verified | ineffective | missing (mark-followthrough)
   --target <text>    Target file(s) (record-decision)
   --file <path>      Related file path, repeatable (record-candidate / record-decision)
+  --replace-files    Replace existing relatedFiles instead of merging (record-candidate / record-decision)
   --note <text>      Verification note (mark-followthrough)
   --reason <text>    Decision reason (record-decision)
   --safety           High-risk safety flag (record-candidate)
@@ -868,6 +1293,9 @@ function main() {
       cwd: opts.cwd || process.cwd(),
       limit: Number.isFinite(opts.limit) ? opts.limit : 10,
       minSessions: Number.isFinite(opts.minSessions) ? opts.minSessions : LIMITS.defaultMinSessionsToPromote,
+      touchedFiles: opts.touchedFiles,
+      pendingOnly: Boolean(opts.pendingOnly),
+      commits: opts.commits,
     });
     if (opts.json || opts.format === "json") console.log(JSON.stringify(res, null, 2));
     else process.stdout.write(formatQueryMarkdown(res));
@@ -882,12 +1310,16 @@ function main() {
       summary: opts.summary,
       sessionId: opts.sessionId,
       relatedFiles: opts.files,
+      replaceFiles: Boolean(opts.replaceFiles),
       safety: Boolean(opts.safety),
     });
     console.log(JSON.stringify({ ok: true, filePath: res.filePath, ...res.result }, null, 2));
     return;
   }
   if (command === "record-decision") {
+    if (opts.commits.length > 1) {
+      throw new Error("record-decision accepts at most one --commit value");
+    }
     const res = recordDecision({
       stateDir: opts.stateDir,
       scope: opts.scope || "project",
@@ -899,6 +1331,8 @@ function main() {
       reason: opts.reason,
       sessionId: opts.sessionId,
       relatedFiles: opts.files,
+      replaceFiles: Boolean(opts.replaceFiles),
+      commit: opts.commits[0] || null,
     });
     console.log(JSON.stringify({ ok: true, filePath: res.filePath, ...res.result }, null, 2));
     return;

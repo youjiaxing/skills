@@ -95,6 +95,9 @@ Options:
                            then print the review range start and routing decision; each earlier invocation
                            carries runOutcomes (its run plus up to 3 following runs: status, tool count,
                            assistant output, last reply preview) for judging whether it delivered
+  --supplement-rollout    For T3 SQLite threads, also inspect matching local Codex rollout-*.jsonl files
+                           within the review time window to surface apply_patch failures and truncated outputs
+                           omitted from T3 turn-item projections (full T3 mode only; ignored with --subagents-only or direct JSONL)
   --item-id <id>          Fetch full un-truncated JSON record(s) for one or more T3 turn_item_id values (repeatable)
   --format <json|md>      Output format: json (default) or md
   --output <path>         Write output to file instead of stdout
@@ -118,6 +121,7 @@ function parseArgs(argv) {
     relationsOnly: false,
     relationScope: "direct",
     preflight: false,
+    supplementRollout: false,
     itemIds: [],
     format: "json",
     output: null,
@@ -157,6 +161,8 @@ function parseArgs(argv) {
       if (!["direct", "closure"].includes(opts.relationScope)) throw new Error("--relation-scope requires direct or closure");
     } else if (arg === "--preflight") {
       opts.preflight = true;
+    } else if (arg === "--supplement-rollout") {
+      opts.supplementRollout = true;
     } else if (arg === "--item-id") {
       const value = argv[++i];
       if (!value) throw new Error("--item-id requires a turn_item_id value");
@@ -1042,7 +1048,7 @@ export function preflightT3Thread(dbPath, rawThreadId, opts = {}) {
     db.close();
   }
 }
-function parseT3ToolOutcome(itemType, itemStatus, payload) {
+function parseT3ToolOutcome(itemType, itemStatus, payload, toolName = null) {
   const exitCodes = [];
   const hasStructuredExitCode =
     typeof payload.exitCode === "number" && !Number.isNaN(payload.exitCode);
@@ -1059,7 +1065,13 @@ function parseT3ToolOutcome(itemType, itemStatus, payload) {
       : rawPayloadOut !== undefined && rawPayloadOut !== null
       ? JSON.stringify(rawPayloadOut)
       : "";
-  const outSummary = parseToolOutputSummary(rawOut);
+  const structuredOut =
+    typeof rawPayloadOut === "string" ||
+    Array.isArray(rawPayloadOut) ||
+    (rawPayloadOut && typeof rawPayloadOut === "object" && typeof rawPayloadOut.text === "string")
+      ? rawPayloadOut
+      : rawOut;
+  const outSummary = parseToolOutputSummary(structuredOut, { toolName: toolName || payload.toolName || itemType });
   if (!hasStructuredExitCode || itemType !== "command_execution") {
     for (const code of outSummary.exitCodes) {
       if (!exitCodes.includes(code)) exitCodes.push(code);
@@ -1069,7 +1081,10 @@ function parseT3ToolOutcome(itemType, itemStatus, payload) {
     rawPayloadOut && typeof rawPayloadOut === "object" && rawPayloadOut.isError === true;
   const statusFailed = itemStatus === "failed";
   const exitFailed = exitCodes.some((c) => c !== 0);
-  const failed = statusFailed || isErrorObj || exitFailed;
+  const patchFailed =
+    outSummary.failureReason === "apply_patch failed" &&
+    !(hasStructuredExitCode && itemType === "command_execution" && payload.exitCode === 0);
+  const failed = statusFailed || isErrorObj || exitFailed || patchFailed;
   const suspiciousPattern = !failed && outSummary.suspiciousPattern;
   const failureReason = !failed
     ? null
@@ -1077,7 +1092,9 @@ function parseT3ToolOutcome(itemType, itemStatus, payload) {
     ? "status failed"
     : isErrorObj
     ? "tool error"
-    : "exit code";
+    : exitFailed
+    ? "exit code"
+    : "apply_patch failed";
   return {
     exitCodes,
     failed,
@@ -1203,16 +1220,34 @@ export function analyzeT3Thread(dbPath, rawThreadId, opts = {}) {
     let firstOrd = null;
     let lastOrd = null;
     let firstTs = null;
+    let firstStartTs = null;
+    let sawFirstInRangeItem = false;
     let lastTs = null;
     let lastAssistant = null;
+    let firstAfterUntilOrdinalTs = null;
+    let ordinalWindowUnbounded = false;
 
     for (const item of items) {
       const ord = typeof item.ordinal === "number" ? item.ordinal : null;
-      if (untilOrdinal !== null && ord !== null && ord > untilOrdinal) continue;
+      if (untilOrdinal !== null && ord !== null && ord > untilOrdinal) {
+        if (firstAfterUntilOrdinalTs === null) {
+          const afterPayload = safeJsonParse(item.payload_json);
+          const afterTs = afterPayload.startedAt || afterPayload.completedAt || item.updated_at || null;
+          if (timestampMs(afterTs) !== null) firstAfterUntilOrdinalTs = afterTs;
+        }
+        continue;
+      }
       if (sinceOrdinal !== null && ord !== null && ord < sinceOrdinal) continue;
 
       const payload = safeJsonParse(item.payload_json);
+      if (!sawFirstInRangeItem) {
+        sawFirstInRangeItem = true;
+        firstStartTs = timestampMs(payload.startedAt) !== null ? payload.startedAt : null;
+      }
       if (opts.untilTime && timestampMs(payload.updatedAt || item.updated_at) >= timestampMs(opts.untilTime)) {
+        if (item.run_id && runById.has(item.run_id)) {
+          inRangeRunIds.add(item.run_id);
+        }
         historicalGaps.push({ location: `T3:pos=${item.position}`, itemId: item.turn_item_id, reason: "payload-updated-after-cutoff; historical value unavailable" });
         continue;
       }
@@ -1532,7 +1567,7 @@ export function analyzeT3Thread(dbPath, rawThreadId, opts = {}) {
             : typeof payload.input === "string"
             ? payload.input
             : JSON.stringify(payload.input ?? "");
-        const outSummary = parseT3ToolOutcome(item.type, item.status || payload.status, payload);
+        const outSummary = parseT3ToolOutcome(item.type, item.status || payload.status, payload, toolName);
         if (outSummary.failed && runStats) runStats.failedToolCount++;
         toolCalls.push({
           location: loc,
@@ -1741,11 +1776,27 @@ export function analyzeT3Thread(dbPath, rawThreadId, opts = {}) {
       });
     }
 
+    const ordinalWindow = {
+      sinceTime: sinceOrdinal !== null ? firstStartTs : null,
+      untilTime:
+        untilOrdinal !== null
+          ? firstAfterUntilOrdinalTs ||
+            (timestampMs(lastTs) !== null ? new Date(timestampMs(lastTs) + 1).toISOString() : null)
+          : null,
+      untilDerivedFromLastItem: Boolean(untilOrdinal !== null && !firstAfterUntilOrdinalTs && lastTs),
+      sinceUnavailable: Boolean(sinceOrdinal !== null && !firstStartTs),
+      untilUnavailable: Boolean(untilOrdinal !== null && !firstAfterUntilOrdinalTs && !lastTs),
+    };
+    if (ordinalWindow.sinceUnavailable || ordinalWindow.untilUnavailable) {
+      ordinalWindowUnbounded = true;
+    }
+
     return {
       session: {
         source: "t3_sqlite",
         id: threadId,
         title: threadRow.title || null,
+        createdAt: threadRow.created_at || null,
         cwd: threadPayload.worktreePath || null,
         forkedFromId: threadPayload.forkedFrom?.threadId || threadPayload.forkedFrom?.nodeId || null,
         forkedFromOrdinalExclusive: null,
@@ -1778,6 +1829,7 @@ export function analyzeT3Thread(dbPath, rawThreadId, opts = {}) {
       },
       contextSegments: finalizedSegments,
       inRangeRunIds: [...inRangeRunIds],
+      ordinalWindow: { ...ordinalWindow, unbounded: ordinalWindowUnbounded },
       runStats: [...runStatsMap.values()]
         .sort((a, b) => a.runOrdinal - b.runOrdinal)
         .map((rs) => ({
@@ -2055,7 +2107,66 @@ function extractSkillFileOps(toolName, cmdText) {
 
   return { reads: [...readSet], writes: [...writeSet] };
 }
-function parseToolOutputSummary(outputArr) {
+
+const APPLY_PATCH_FAILURE_RE =
+  /apply_patch verification failed|failed to find expected lines|failed to apply patch|patch verification failed/i;
+const APPLY_PATCH_LINE_FAILURE_RE = /^\s*apply_patch(?: verification)? failed:/i;
+const DIRECT_TRUNCATION_HEADER_RE =
+  /^Warning:\s*truncated output\s*\(original token count:\s*(\d+)\)(?:\s*\nTotal output lines:\s*(\d+))?/i;
+const PTY_TRUNCATION_HEADER_RE =
+  /^(?:Chunk ID:[^\n]*\n)?(?:Wall time:[^\n]*\n)?(?:Process [^\n]*\n)?(?:Original token count:\s*\d+\n)?Output:\s*\nWarning:\s*truncated output\s*\(original token count:\s*(\d+)\)(?:\s*\nTotal output lines:\s*(\d+))?/i;
+const PTY_ENVELOPE_RE = /^Chunk ID:[^\n]*\n/i;
+const EXEC_ENVELOPE_RE = /^Script completed\n(?:Wall time [^\n]*\n)?Output:/i;
+const EXEC_TRUNCATION_HEADER_RE =
+  /^Script completed\n(?:Wall time [^\n]*\n)?Output:\s*\n+Warning:\s*truncated output\s*\(original token count:\s*(\d+)\)(?:\s*\nTotal output lines:\s*(\d+))?/i;
+const TRUNCATION_INLINE_RE = /(?:^|[^"'`\\])…\d+\s+(?:tokens|chars) truncated…|\.\.\.\[truncated \d+ chars\]/i;
+
+function extractOutputBlocks(outputArr) {
+  if (!outputArr) return [];
+  if (typeof outputArr === "string") return [outputArr];
+  if (Array.isArray(outputArr)) {
+    const blocks = [];
+    for (const item of outputArr) {
+      if (typeof item === "string") blocks.push(item);
+      else if (item && typeof item.text === "string") blocks.push(item.text);
+    }
+    return blocks;
+  }
+  if (typeof outputArr === "object" && typeof outputArr.text === "string") {
+    return [outputArr.text];
+  }
+  return [];
+}
+
+function detectToolOutputTruncation(outputArr, { toolName = null } = {}) {
+  const blocks = extractOutputBlocks(outputArr);
+  let originalTokenCount = null;
+  let totalOutputLines = null;
+  let truncated = false;
+  let sawHeaderBannerEnvelope = false;
+  for (let bi = 0; bi < blocks.length; bi++) {
+    const block = blocks[bi];
+    if (bi === 0 && (EXEC_ENVELOPE_RE.test(block) || PTY_ENVELOPE_RE.test(block))) {
+      sawHeaderBannerEnvelope = true;
+    }
+    const headSlice = block.slice(0, 400);
+    const headMatch =
+      headSlice.match(DIRECT_TRUNCATION_HEADER_RE) ||
+      (bi === 0 ? headSlice.match(PTY_TRUNCATION_HEADER_RE) || headSlice.match(EXEC_TRUNCATION_HEADER_RE) : null);
+    if (headMatch) {
+      truncated = true;
+      if (originalTokenCount === null && headMatch[1]) originalTokenCount = Number(headMatch[1]);
+      if (totalOutputLines === null && headMatch[2]) totalOutputLines = Number(headMatch[2]);
+      continue;
+    }
+    if (!truncated && !sawHeaderBannerEnvelope && toolName !== "apply_patch" && TRUNCATION_INLINE_RE.test(block)) {
+      truncated = true;
+    }
+  }
+  return { truncated, originalTokenCount, totalOutputLines };
+}
+
+function parseToolOutputSummary(outputArr, { toolName = null } = {}) {
   const raw = extractContentText(outputArr);
   const exitCodes = [];
   const reExit = /"exit_code"\s*:\s*(-?\d+)|Process exited with code\s+(-?\d+)/g;
@@ -2065,20 +2176,234 @@ function parseToolOutputSummary(outputArr) {
     if (!Number.isNaN(code)) exitCodes.push(code);
   }
   const exitFailed = exitCodes.some((c) => c !== 0);
+  const isPatchTool = toolName === "apply_patch";
+  const patchFailed = isPatchTool
+    ? APPLY_PATCH_FAILURE_RE.test(raw)
+    : APPLY_PATCH_LINE_FAILURE_RE.test(raw);
   const patternFailed =
     /Script failed|exec_command failed|ParserError:|Traceback \(most recent call last\)|ModuleNotFoundError:|AssertionError|ValueError:/i.test(
       raw
     );
-  const failed = exitFailed;
-  const suspiciousPattern = !exitFailed && patternFailed;
-  const truncated = /truncated output|chars truncated|tokens truncated/i.test(raw);
+  const failed = exitFailed || patchFailed;
+  const suspiciousPattern = !failed && patternFailed;
+  const truncInfo = detectToolOutputTruncation(outputArr, { toolName });
   return {
     exitCodes,
     failed,
     suspiciousPattern,
-    failureReason: exitFailed ? "exit code" : null,
-    truncated,
+    failureReason: exitFailed ? "exit code" : patchFailed ? "apply_patch failed" : null,
+    truncated: truncInfo.truncated,
+    originalTokenCount: truncInfo.originalTokenCount,
+    totalOutputLines: truncInfo.totalOutputLines,
     preview: raw.slice(0, 320),
+  };
+}
+
+export async function collectT3RolloutSupplement(report, opts = {}) {
+  const codexHome = opts.codexHome || process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
+  const sessionsRoot = path.join(codexHome, "sessions");
+  const gaps = [];
+  const explicitSinceMs = timestampMs(opts.sinceTime ?? null);
+  const explicitUntilMs = timestampMs(opts.untilTime ?? null);
+  const ordinalSinceMs = timestampMs(opts.ordinalSinceTime ?? report?.ordinalWindow?.sinceTime ?? null);
+  const ordinalUntilMs = timestampMs(opts.ordinalUntilTime ?? report?.ordinalWindow?.untilTime ?? null);
+  const sinceBoundaryUnavailable = Boolean(report?.ordinalWindow?.sinceUnavailable && ordinalSinceMs === null);
+  const untilBoundaryUnavailable = Boolean(report?.ordinalWindow?.untilUnavailable && ordinalUntilMs === null);
+  const sinceCandidates = [explicitSinceMs, ordinalSinceMs].filter((v) => v !== null);
+  const untilCandidates = [explicitUntilMs, ordinalUntilMs].filter((v) => v !== null);
+  const sinceMs = sinceCandidates.length
+    ? Math.max(...sinceCandidates)
+    : timestampMs(report?.session?.createdAt ?? report?.session?.firstTimestamp ?? null);
+  const untilMs = untilCandidates.length ? Math.min(...untilCandidates) : null;
+  if (sinceBoundaryUnavailable) {
+    gaps.push({ reason: "rollout-since-ordinal-time-unavailable" });
+  }
+  if (untilBoundaryUnavailable) {
+    gaps.push({ reason: "rollout-until-ordinal-time-unavailable" });
+  }
+  if (report?.ordinalWindow?.untilDerivedFromLastItem && explicitUntilMs === null) {
+    gaps.push({ reason: "rollout-cutoff-derived-from-last-parent-event" });
+  }
+  if (sinceBoundaryUnavailable || untilBoundaryUnavailable) {
+    return {
+      window: {
+        sinceTime: sinceMs === null ? null : new Date(sinceMs).toISOString(),
+        untilTime: untilMs === null ? null : new Date(untilMs).toISOString(),
+      },
+      checkedNativeThreadIds: [],
+      matchedNativeThreadIds: [],
+      missingNativeThreadIds: [],
+      files: [],
+      applyPatchFailures: [],
+      truncatedOutputs: [],
+      gaps,
+    };
+  }
+  const emptyWindow = sinceMs !== null && untilMs !== null && sinceMs >= untilMs;
+  const hasInRangeRunFilter = Array.isArray(report?.inRangeRunIds);
+  const inRangeRuns = new Set(hasInRangeRunFilter ? report.inRangeRunIds : []);
+  const inRangePts = new Set();
+  for (const r of report?.session?.runs || []) {
+    if (!r.providerThreadId) continue;
+    const runStartMs = timestampMs(r.requestedAt);
+    const runEndMs = timestampMs(r.completedAt);
+    const overlapsWindow =
+      !emptyWindow &&
+      (sinceMs !== null || untilMs !== null) &&
+      runStartMs !== null &&
+      (untilMs === null || runStartMs < untilMs) &&
+      (sinceMs === null || (runEndMs !== null ? runEndMs >= sinceMs : true));
+    if (!hasInRangeRunFilter || inRangeRuns.has(r.runId) || overlapsWindow) {
+      inRangePts.add(r.providerThreadId);
+    }
+  }
+  const candidatePts = (report?.session?.providerThreads || []).filter((pt) => {
+    if (!pt.nativeThreadId) return false;
+    if (pt.driver && !String(pt.driver).toLowerCase().includes("codex")) return false;
+    if (hasInRangeRunFilter && !inRangePts.has(pt.providerThreadId)) return false;
+    return true;
+  });
+  const seenNativeIds = new Set();
+  const matchedNativeIds = [];
+  const missingNativeIds = [];
+  const files = [];
+  const applyPatchFailures = [];
+  const truncatedOutputs = [];
+  const seenCallIds = new Set();
+
+  if (emptyWindow) {
+    gaps.push({ reason: "rollout-effective-window-empty" });
+    return {
+      window: {
+        sinceTime: new Date(sinceMs).toISOString(),
+        untilTime: new Date(untilMs).toISOString(),
+      },
+      checkedNativeThreadIds: [],
+      matchedNativeThreadIds: [],
+      missingNativeThreadIds: [],
+      files: [],
+      applyPatchFailures: [],
+      truncatedOutputs: [],
+      gaps,
+    };
+  }
+
+  for (const pt of candidatePts) {
+    const nativeId = pt.nativeThreadId;
+    if (seenNativeIds.has(nativeId)) continue;
+    seenNativeIds.add(nativeId);
+    const found = findSessionFiles(sessionsRoot, nativeId);
+    if (found.length === 0) {
+      missingNativeIds.push(nativeId);
+      gaps.push({ nativeThreadId: nativeId, reason: "codex-rollout-not-found-locally" });
+      continue;
+    }
+    matchedNativeIds.push(nativeId);
+    for (const filePath of found) {
+      const resolved = path.resolve(filePath);
+      const fileTag = path.basename(resolved);
+      files.push({ nativeThreadId: nativeId, path: resolved });
+      const callsById = new Map();
+      let lineNo = 0;
+      const rl = readline.createInterface({
+        input: fs.createReadStream(resolved, { encoding: "utf8" }),
+        crlfDelay: Infinity,
+      });
+      for await (const line of rl) {
+        lineNo++;
+        if (!line.trim()) continue;
+        let obj;
+        try {
+          obj = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (obj.type !== "response_item" || !obj.payload) continue;
+        const payload = obj.payload;
+        const pType = payload.type;
+        const ts = obj.timestamp || null;
+        if (pType === "custom_tool_call" || pType === "function_call") {
+          const callId = payload.call_id || payload.id;
+          if (!callId) continue;
+          const rawInput =
+            typeof payload.input === "string"
+              ? payload.input
+              : typeof payload.arguments === "string"
+              ? payload.arguments
+              : JSON.stringify(payload.input ?? payload.arguments ?? "");
+          callsById.set(callId, {
+            name: payload.name || null,
+            callLocation: `${fileTag}:L${lineNo}`,
+            timestamp: ts,
+            inputPreview: oneLine(rawInput, 180),
+          });
+        } else if (pType === "custom_tool_call_output" || pType === "function_call_output") {
+          const callId = payload.call_id || null;
+          const prior = callId ? callsById.get(callId) : null;
+          const eventMs = timestampMs(ts ?? prior?.timestamp);
+          if ((sinceMs !== null || untilMs !== null) && eventMs === null) {
+            gaps.push({
+              nativeThreadId: nativeId,
+              location: `${fileTag}:L${lineNo}`,
+              reason: "rollout-event-time-unavailable",
+            });
+            continue;
+          }
+          if (sinceMs !== null && eventMs < sinceMs) continue;
+          if (untilMs !== null && eventMs >= untilMs) continue;
+          const rawOut = extractContentText(payload.output);
+          const toolName = prior?.name || null;
+          const outSummary = parseToolOutputSummary(payload.output, { toolName });
+          const dedupKey = callId ? `${nativeId}:${callId}` : `${resolved}:L${lineNo}`;
+          if (toolName === "apply_patch" && (outSummary.failed || APPLY_PATCH_FAILURE_RE.test(rawOut))) {
+            if (!seenCallIds.has(`patch:${dedupKey}`)) {
+              seenCallIds.add(`patch:${dedupKey}`);
+              applyPatchFailures.push({
+                nativeThreadId: nativeId,
+                callLocation: prior?.callLocation || null,
+                outputLocation: `${fileTag}:L${lineNo}`,
+                timestamp: ts || prior?.timestamp || null,
+                callId,
+                toolName,
+                inputPreview: prior?.inputPreview || null,
+                outputPreview: oneLine(rawOut, 240),
+              });
+            }
+          }
+          if (outSummary.truncated) {
+            if (!seenCallIds.has(`trunc:${dedupKey}`)) {
+              seenCallIds.add(`trunc:${dedupKey}`);
+              truncatedOutputs.push({
+                nativeThreadId: nativeId,
+                callLocation: prior?.callLocation || null,
+                outputLocation: `${fileTag}:L${lineNo}`,
+                timestamp: ts || prior?.timestamp || null,
+                callId,
+                toolName,
+                inputPreview: prior?.inputPreview || null,
+                originalTokenCount: outSummary.originalTokenCount,
+                totalOutputLines: outSummary.totalOutputLines,
+                outputPreview: oneLine(rawOut, 200),
+              });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    window: {
+      sinceTime: sinceMs === null ? null : new Date(sinceMs).toISOString(),
+      untilTime: untilMs === null ? null : new Date(untilMs).toISOString(),
+    },
+    checkedNativeThreadIds: [...seenNativeIds],
+    matchedNativeThreadIds: matchedNativeIds,
+    missingNativeThreadIds: missingNativeIds,
+    files,
+    applyPatchFailures,
+    truncatedOutputs,
+    gaps,
   };
 }
 
@@ -2328,7 +2653,7 @@ export async function analyzeFiles(filePaths, opts = {}) {
         } else if (pType === "custom_tool_call_output" || pType === "function_call_output") {
           const callId = payload.call_id;
           const priorCall = callId ? toolCallsById.get(callId) : null;
-          const outSummary = parseToolOutputSummary(payload.output);
+          const outSummary = parseToolOutputSummary(payload.output, { toolName: priorCall ? priorCall.name : null });
           if (priorCall && priorCall.skillPaths.length > 0) {
             for (const sr of skillReads.filter((r) => r.callId === callId)) {
               sr.outputLocation = loc;
@@ -3257,6 +3582,48 @@ function formatMarkdown(report) {
   }
   if (report.subagentEvidence) lines.push("", formatSubagentEvidence(report.subagentEvidence));
   if (report.relatedSessions) lines.push("", formatSessionRelations(report.relatedSessions));
+  if (report.rolloutSupplement) {
+    const sup = report.rolloutSupplement;
+    const maxMdItems = 20;
+    let remainingBudget = maxMdItems;
+    const nonMissingGaps = (sup.gaps || []).filter((g) => g.reason !== "codex-rollout-not-found-locally");
+    lines.push(
+      "",
+      `## Codex Rollout Supplement (apply_patch failures: ${sup.applyPatchFailures.length}, truncated outputs: ${sup.truncatedOutputs.length})`,
+      `- Window: ${sup.window?.sinceTime || "session start"} <= time < ${sup.window?.untilTime || "open"}`,
+      `- Native threads matched: ${sup.matchedNativeThreadIds.length}/${sup.checkedNativeThreadIds.length}${
+        sup.missingNativeThreadIds.length ? ` (missing locally: ${sup.missingNativeThreadIds.join(", ")})` : ""
+      }`
+    );
+    if (nonMissingGaps.length) {
+      lines.push(`- Gaps: ${nonMissingGaps.length} (${[...new Set(nonMissingGaps.map((g) => g.reason))].join(", ")})`);
+    }
+    const shownPatch = sup.applyPatchFailures.slice(0, remainingBudget);
+    remainingBudget -= shownPatch.length;
+    for (const pf of shownPatch) {
+      lines.push(
+        `- [apply_patch FAILED] ${pf.callLocation || "?"}->${pf.outputLocation} (${pf.timestamp || "?"}): \`${(
+          pf.outputPreview || ""
+        ).replace(/`/g, "'")}\``
+      );
+    }
+    if (sup.applyPatchFailures.length > shownPatch.length) {
+      lines.push(`- ... (${sup.applyPatchFailures.length - shownPatch.length} more apply_patch failure(s) omitted; inspect JSON for full list)`);
+    }
+    const shownTrunc = sup.truncatedOutputs.slice(0, remainingBudget);
+    for (const tr of shownTrunc) {
+      const tokNote = tr.originalTokenCount ? ` origTokens=${tr.originalTokenCount}` : "";
+      const lineNote = tr.totalOutputLines ? ` lines=${tr.totalOutputLines}` : "";
+      lines.push(
+        `- [truncated] ${tr.callLocation || "?"}->${tr.outputLocation} (${tr.timestamp || "?"}) \`${
+          tr.toolName || "unknown"
+        }\`${tokNote}${lineNote}: \`${(tr.inputPreview || "").replace(/`/g, "'")}\``
+      );
+    }
+    if (sup.truncatedOutputs.length > shownTrunc.length) {
+      lines.push(`- ... (${sup.truncatedOutputs.length - shownTrunc.length} more truncated output(s) omitted; inspect JSON for full list)`);
+    }
+  }
   return lines.join("\n");
 }
 
@@ -3322,8 +3689,30 @@ async function main() {
     }
     const subagentEvidence = await collectSubagentEvidence(opts);
     const relatedSessions = summarizeSessionRelations(collectT3Relations(opts.t3Db, opts.sessionId, { ...opts, untilTime: subagentEvidence.untilTime }));
-    const report = opts.subagentsOnly ? { subagentsOnly: true, subagentEvidence, relatedSessions } :
-      { ...analyzeT3Thread(opts.t3Db, opts.sessionId, { ...opts, untilTime: subagentEvidence.untilTime }), subagentEvidence, relatedSessions };
+    let report;
+    if (opts.subagentsOnly) {
+      if (opts.supplementRollout) {
+        console.error("Note: --supplement-rollout only applies to full T3 extraction and is ignored with --subagents-only.");
+      }
+      report = { subagentsOnly: true, subagentEvidence, relatedSessions };
+    } else {
+      const base = analyzeT3Thread(opts.t3Db, opts.sessionId, { ...opts, untilTime: subagentEvidence.untilTime });
+      const rolloutSupplement = opts.supplementRollout
+        ? await collectT3RolloutSupplement(base, {
+            codexHome: opts.codexHome,
+            sinceTime: opts.sinceTime ?? subagentEvidence.sinceTime ?? null,
+            untilTime: opts.untilTime ?? subagentEvidence.untilTime,
+            ordinalSinceTime: base.ordinalWindow?.sinceTime ?? null,
+            ordinalUntilTime: base.ordinalWindow?.untilTime ?? null,
+          })
+        : undefined;
+      report = {
+        ...base,
+        subagentEvidence,
+        relatedSessions,
+        ...(rolloutSupplement ? { rolloutSupplement } : {}),
+      };
+    }
     const outText =
       opts.format === "md" ? formatMarkdown(report) : JSON.stringify(report, null, 2);
     writeOutput(outText, opts.output);
@@ -3358,6 +3747,9 @@ async function main() {
     return;
   }
 
+  if (opts.supplementRollout) {
+    console.error("Note: --supplement-rollout only applies to T3 SQLite threads; direct Codex rollout extraction already reads full rollout JSONL.");
+  }
   const subagentEvidence = await collectSubagentEvidence({ ...opts, files: targetFiles });
   const report = opts.subagentsOnly ? { subagentsOnly: true, subagentEvidence } :
     { ...await analyzeFiles(targetFiles, opts), subagentEvidence };

@@ -1443,3 +1443,226 @@ test("extract-session-evidence generates full JSON and Markdown reports for Code
   assert.match(mdOut, /# Session Evidence Report: codex-test-1/);
   assert.match(mdOut, /检查一下测试是否通过/);
 });
+
+test("extract-session-evidence --supplement-rollout enforces ordinal/time intersection, projection gaps, T3 patch failures and envelope-only truncation", (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "retro-supplement-"));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const dbPath = path.join(tmp, "statev2.sqlite");
+  const codexHome = path.join(tmp, "codex-home");
+  const sessionsDir = path.join(codexHome, "sessions", "2026", "12", "17");
+  fs.mkdirSync(sessionsDir, { recursive: true });
+
+  const threadId = "thread-sup-root";
+  const nativeInRange = "native-codex-in-range";
+  const nativeMissing = "native-codex-missing";
+  const nativeGapRun = "native-codex-gap-run";
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE orchestration_v2_projection_threads (
+      thread_id TEXT PRIMARY KEY, title TEXT, created_at TEXT, updated_at TEXT, deleted_at TEXT, payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_runs (
+      run_id TEXT PRIMARY KEY, thread_id TEXT, ordinal INTEGER, provider TEXT, provider_instance_id TEXT,
+      provider_thread_id TEXT, status TEXT, requested_at TEXT, completed_at TEXT, payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_provider_threads (
+      provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, provider_instance_id TEXT, driver TEXT,
+      first_run_ordinal INTEGER, last_run_ordinal INTEGER, payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_turn_items (
+      turn_item_id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT, provider_thread_id TEXT, ordinal INTEGER,
+      type TEXT, status TEXT, updated_at TEXT, payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_subagents (
+      subagent_id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT, child_thread_id TEXT, origin TEXT, started_at TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_context_transfers (
+      context_transfer_id TEXT PRIMARY KEY, source_thread_id TEXT, target_thread_id TEXT, target_run_id TEXT,
+      type TEXT, status TEXT, updated_at TEXT, payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_messages (
+      message_id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT, created_at TEXT, updated_at TEXT, payload_json TEXT
+    );
+  `);
+  db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?)").run(
+    threadId, "Supplement Test", "2026-12-17T10:00:00Z", "2026-12-17T10:20:00Z", null,
+    JSON.stringify({ worktreePath: tmp })
+  );
+  db.prepare("INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+    "pt-1", threadId, "codex", "codex", 1, 1,
+    JSON.stringify({ nativeThreadRef: { driver: "codex", nativeId: nativeInRange } })
+  );
+  db.prepare("INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+    "pt-2", threadId, "codex", "codex", 2, 2,
+    JSON.stringify({ nativeThreadRef: { driver: "codex", nativeId: nativeMissing } })
+  );
+  db.prepare("INSERT INTO orchestration_v2_projection_provider_threads VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+    "pt-3", threadId, "codex", "codex", 3, 3,
+    JSON.stringify({ nativeThreadRef: { driver: "codex", nativeId: nativeGapRun } })
+  );
+  db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "run-1", threadId, 1, "codex", "codex", "pt-1", "completed", "2026-12-17T10:05:00Z", "2026-12-17T10:09:00Z", "{}"
+  );
+  db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "run-2", threadId, 2, "codex", "codex", "pt-2", "completed", "2026-12-17T10:10:00Z", "2026-12-17T10:12:00Z", "{}"
+  );
+  db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    "run-3", threadId, 3, "codex", "codex", "pt-3", "completed", "2026-12-17T10:08:00Z", "2026-12-17T10:08:30Z", "{}"
+  );
+  const ins = db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+  ins.run("ti-1", threadId, "run-1", "pt-1", 10, "user_message", "completed", "2026-12-17T10:05:01Z",
+    JSON.stringify({ createdBy: "user", startedAt: "2026-12-17T10:05:01Z", text: "修复脚本" }));
+  // T3 projected apply_patch item with status=completed and no exitCode must still be counted as failed
+  ins.run("ti-patch", threadId, "run-1", "pt-1", 15, "dynamic_tool", "completed", "2026-12-17T10:06:30Z",
+    JSON.stringify({ toolName: "apply_patch", startedAt: "2026-12-17T10:06:28Z", completedAt: "2026-12-17T10:06:30Z", output: "apply_patch verification failed: Failed to find expected lines" }));
+  // Long-running item whose startedAt precedes completedAt: --since-ordinal must use startedAt so mid-execution events are kept
+  ins.run("ti-span", threadId, "run-1", "pt-1", 16, "command_execution", "completed", "2026-12-17T10:07:30Z",
+    JSON.stringify({ input: "node build.mjs", exitCode: 0, startedAt: "2026-12-17T10:06:50Z", completedAt: "2026-12-17T10:07:30Z", output: "ok" }));
+  // Run-3's only turn item was updated after cutoff -> excluded as historical gap, but run-3 still overlaps the window
+  ins.run("ti-gap", threadId, "run-3", "pt-3", 18, "assistant_message", "completed", "2026-12-17T10:25:00Z",
+    JSON.stringify({ startedAt: "2026-12-17T10:08:10Z", updatedAt: "2026-12-17T10:25:00Z", text: "后更新" }));
+  ins.run("ti-2", threadId, "run-2", "pt-2", 20, "assistant_message", "completed", "2026-12-17T10:11:00Z",
+    JSON.stringify({ startedAt: "2026-12-17T10:11:00Z", text: "完成" }));
+  ins.run("ti-3", threadId, "run-2", "pt-2", 30, "assistant_message", "completed", "2026-12-17T10:11:30Z",
+    JSON.stringify({ startedAt: "2026-12-17T10:11:30Z", text: "越过序号边界" }));
+  db.close();
+
+  const rolloutFile = path.join(sessionsDir, `rollout-2026-12-17T10-00-00-${nativeInRange}.jsonl`);
+  const records = [
+    { timestamp: "2026-12-17T10:00:00Z", type: "session_meta", payload: { id: nativeInRange, cwd: tmp } },
+    // Before window (10:02) -> must be excluded by --since-time
+    { timestamp: "2026-12-17T10:02:00Z", type: "response_item", payload: { type: "custom_tool_call", call_id: "c-old", name: "apply_patch", input: "*** Begin Patch" } },
+    { timestamp: "2026-12-17T10:02:01Z", type: "response_item", payload: { type: "custom_tool_call_output", call_id: "c-old", output: "apply_patch verification failed: old error" } },
+    // In window (10:06) -> apply_patch failure must be surfaced
+    { timestamp: "2026-12-17T10:06:00Z", type: "response_item", payload: { type: "custom_tool_call", call_id: "c-patch", name: "apply_patch", input: "*** Begin Patch\n*** Update File: a.js" } },
+    { timestamp: "2026-12-17T10:06:02Z", type: "response_item", payload: { type: "custom_tool_call_output", call_id: "c-patch", output: "apply_patch verification failed: Failed to find expected lines in a.js" } },
+    // In window (10:07) -> exec truncated output (array format) must be surfaced with token/line counts
+    { timestamp: "2026-12-17T10:07:00Z", type: "response_item", payload: { type: "custom_tool_call", call_id: "c-exec", name: "exec", input: "await tools.exec_command({ cmd: 'git diff' })" } },
+    {
+      timestamp: "2026-12-17T10:07:03Z",
+      type: "response_item",
+      payload: {
+        type: "custom_tool_call_output",
+        call_id: "c-exec",
+        output: [
+          { type: "input_text", text: "Script completed\nOutput:\n" },
+          { type: "input_text", text: "Warning: truncated output (original token count: 18194)\nTotal output lines: 1426\n..." },
+        ],
+      },
+    },
+    // In window (10:07:30) -> PTY header truncation (Chunk ID + Output + Warning) must be surfaced
+    { timestamp: "2026-12-17T10:07:29Z", type: "response_item", payload: { type: "function_call", call_id: "c-pty", name: "exec_command", arguments: "{\"cmd\":\"cat big.log\"}" } },
+    {
+      timestamp: "2026-12-17T10:07:30Z",
+      type: "response_item",
+      payload: {
+        type: "function_call_output",
+        call_id: "c-pty",
+        output: "Chunk ID: ab12cd\nWall time: 0.1000 seconds\nProcess exited with code 0\nOriginal token count: 15000\nOutput:\nWarning: truncated output (original token count: 15000)\nTotal output lines: 900\n...",
+      },
+    },
+    // In window (10:08) -> prose mentioning "truncated output" in source/help text must NOT be misclassified as truncated
+    { timestamp: "2026-12-17T10:08:00Z", type: "response_item", payload: { type: "custom_tool_call", call_id: "c-prose", name: "exec", input: "await tools.exec_command({ cmd: 'node script.mjs --help' })" } },
+    {
+      timestamp: "2026-12-17T10:08:01Z",
+      type: "response_item",
+      payload: {
+        type: "custom_tool_call_output",
+        call_id: "c-prose",
+        output: [
+          { type: "input_text", text: "Script completed\nOutput:\n" },
+          { type: "input_text", text: "Read old log:\nWarning: truncated output (original token count: 9999)\nTotal output lines: 500\n…123 tokens truncated…\nconst re = /truncated output/;\n" },
+        ],
+      },
+    },
+    // In window (10:08:30) -> apply_patch failure echoing patch body with ellipsis truncation text must NOT count as truncated
+    { timestamp: "2026-12-17T10:08:29Z", type: "response_item", payload: { type: "custom_tool_call", call_id: "c-patch-echo", name: "apply_patch", input: "*** Begin Patch" } },
+    { timestamp: "2026-12-17T10:08:30Z", type: "response_item", payload: { type: "custom_tool_call_output", call_id: "c-patch-echo", output: "apply_patch verification failed: expected line …123 tokens truncated… not found" } },
+    // After --until-ordinal=20 (ti-3 starts at 10:11:30) but before --until-time=10:12:00 -> must be excluded by ordinal intersection
+    { timestamp: "2026-12-17T10:11:40Z", type: "response_item", payload: { type: "custom_tool_call", call_id: "c-after-ord", name: "apply_patch", input: "*** Begin Patch" } },
+    { timestamp: "2026-12-17T10:11:41Z", type: "response_item", payload: { type: "custom_tool_call_output", call_id: "c-after-ord", output: "apply_patch verification failed: after until-ordinal" } },
+    // After cutoff (10:15) -> must be excluded by --until-time
+    { timestamp: "2026-12-17T10:15:00Z", type: "response_item", payload: { type: "custom_tool_call", call_id: "c-late", name: "apply_patch", input: "*** Begin Patch" } },
+    { timestamp: "2026-12-17T10:15:01Z", type: "response_item", payload: { type: "custom_tool_call_output", call_id: "c-late", output: "apply_patch verification failed: late error" } },
+  ];
+  fs.writeFileSync(rolloutFile, records.map((r) => JSON.stringify(r)).join("\n") + "\n", "utf8");
+  const gapRolloutFile = path.join(sessionsDir, `rollout-2026-12-17T10-08-00-${nativeGapRun}.jsonl`);
+  fs.writeFileSync(
+    gapRolloutFile,
+    [
+      { timestamp: "2026-12-17T10:08:00Z", type: "session_meta", payload: { id: nativeGapRun, cwd: tmp } },
+      { timestamp: "2026-12-17T10:08:15Z", type: "response_item", payload: { type: "custom_tool_call", call_id: "c-gap-patch", name: "apply_patch", input: "*** Begin Patch" } },
+      { timestamp: "2026-12-17T10:08:16Z", type: "response_item", payload: { type: "custom_tool_call_output", call_id: "c-gap-patch", output: "apply_patch verification failed: recovered from gap run" } },
+    ].map((r) => JSON.stringify(r)).join("\n") + "\n",
+    "utf8"
+  );
+
+  const scriptPath = path.join(scriptsDir, "extract-session-evidence.mjs");
+  const jsonOut = JSON.parse(execFileSync(
+    process.execPath,
+    [
+      "--no-warnings", scriptPath,
+      "--t3-db", dbPath,
+      "--codex-home", codexHome,
+      "--session-id", threadId,
+      "--since-time", "2026-12-17T10:05:00Z",
+      "--until-time", "2026-12-17T10:12:00Z",
+      "--until-ordinal", "20",
+      "--supplement-rollout",
+      "--format", "json",
+    ],
+    { encoding: "utf8" }
+  ));
+  // Main T3 report must count the projected apply_patch verification failure even with status=completed
+  assert.equal(jsonOut.nonZeroTools.some((t) => t.itemId === "ti-patch" && t.failureReason === "apply_patch failed"), true);
+
+  const sup = jsonOut.rolloutSupplement;
+  assert.ok(sup);
+  assert.deepEqual(sup.matchedNativeThreadIds, [nativeInRange, nativeGapRun]);
+  assert.deepEqual(sup.missingNativeThreadIds, [nativeMissing]);
+  assert.deepEqual(sup.applyPatchFailures.map((f) => f.callId), ["c-patch", "c-patch-echo", "c-gap-patch"]);
+  assert.deepEqual(sup.truncatedOutputs.map((t) => t.callId), ["c-exec", "c-pty"]);
+  assert.equal(sup.truncatedOutputs[0].originalTokenCount, 18194);
+  assert.equal(sup.truncatedOutputs[0].totalOutputLines, 1426);
+  assert.equal(sup.gaps.some((g) => g.reason === "codex-rollout-not-found-locally"), true);
+
+  // --since-ordinal 16 uses ti-span.startedAt (10:06:50Z), NOT completedAt (10:07:30Z), so 10:07:03Z c-exec stays in window
+  const sinceOrdOut = JSON.parse(execFileSync(
+    process.execPath,
+    [
+      "--no-warnings", scriptPath,
+      "--t3-db", dbPath,
+      "--codex-home", codexHome,
+      "--session-id", threadId,
+      "--since-ordinal", "16",
+      "--until-ordinal", "20",
+      "--supplement-rollout",
+      "--format", "json",
+    ],
+    { encoding: "utf8" }
+  ));
+  assert.deepEqual(sinceOrdOut.rolloutSupplement.truncatedOutputs.map((x) => x.callId), ["c-exec", "c-pty"]);
+  assert.deepEqual(sinceOrdOut.rolloutSupplement.applyPatchFailures.map((x) => x.callId), ["c-patch-echo", "c-gap-patch"]);
+
+  // Unresolvable --since-ordinal (beyond max ordinal) must fail closed with gap even when explicit --since-time is passed
+  const unresolvableOut = JSON.parse(execFileSync(
+    process.execPath,
+    [
+      "--no-warnings", scriptPath,
+      "--t3-db", dbPath,
+      "--codex-home", codexHome,
+      "--session-id", threadId,
+      "--since-ordinal", "999",
+      "--since-time", "2026-12-17T10:05:00Z",
+      "--until-time", "2026-12-17T10:12:00Z",
+      "--supplement-rollout",
+      "--format", "json",
+    ],
+    { encoding: "utf8" }
+  ));
+  assert.deepEqual(unresolvableOut.rolloutSupplement.applyPatchFailures, []);
+  assert.equal(
+    unresolvableOut.rolloutSupplement.gaps.some((g) => g.reason === "rollout-since-ordinal-time-unavailable"),
+    true
+  );
+});

@@ -10,16 +10,16 @@
 
 1. **前置查询**：
    ```bash
-   node "<skill-dir>/scripts/retro-ledger.mjs" query --cwd "<workspace>" --format md
+   node "<skill-dir>/scripts/retro-ledger.mjs" query --cwd "<workspace>" --format md [--pending-only] [--commit "<sha>"] [--touch "<path>"]
    ```
-   `--format json` 额外返回 `deferredItems[]` 与完整保留期 `rejectedKeys[]`（无明确新反证或用户重审要求不重推）。
+   `--format json` 额外返回 `deferredItems[]` 与完整保留期 `rejectedKeys[]`（无明确新反证或用户重审要求不重推）。本轮有明确改动文件或提交时，可重复传 `--touch <path>`、`--commit <sha>` 并配 `--pending-only`，聚焦尚未核销的旧 `applied` 条目。
 2. **弱信号暂存与晋升**：单次证据不足以立刻改正式文件时记候选，不同独立会话达 `>= 2` 次或高危安全红线（`--safety`）自动进入提案：
    ```bash
    node "<skill-dir>/scripts/retro-ledger.mjs" record-candidate --pattern-key "<slug>" --summary "<不超过200字短述>" --session-id "<id>" --scope "<project|global>" --cwd "<workspace>" [--file "<relative-path>"] [--safety]
    ```
-3. **决策记录与回读**：确认延后或拒绝后即可写入；采纳实施项须待验证与 [评审闭环](delivery-and-review.md#实施验证独立评审与台账闭环) 完成后再记 `applied`。涉及多文件或工作区外路径时重复传 `--file` 登记真实路径，`--target` 填主路径或短摘要：
+3. **决策记录与回读**：确认延后或拒绝后即可写入；采纳实施项须待验证与 [评审闭环](delivery-and-review.md#实施验证独立评审与台账闭环) 完成后再记 `applied`。**按“每条独立可验证的改动一个 `patternKey`”建档**（不把多项无关主题打包成一个大 key，避免后续 Follow-through 无法单独核销）；重复传 `--file` 登记全部真实路径（上限 50 个，溢出时返回 `truncatedFiles` 与 `warnings`），按需附 `--commit <sha>`；更新同一 key 且需重设文件清单时加 `--replace-files`：
    ```bash
-   node "<skill-dir>/scripts/retro-ledger.mjs" record-decision --pattern-key "<slug>" --decision "<applied|deferred|rejected>" --summary "<短述>" --target "<目标摘要或主路径>" --session-id "<id>" --scope "<project|global>" --cwd "<workspace>" --file "<path-1>" [--file "<path-2>"]
+   node "<skill-dir>/scripts/retro-ledger.mjs" record-decision --pattern-key "<slug>" --decision "<applied|deferred|rejected>" --summary "<短述>" --target "<目标摘要或主路径>" --session-id "<id>" --scope "<project|global>" --cwd "<workspace>" [--commit "<sha>"] --file "<path-1>" [--file "<path-2>"] [--replace-files]
    node "<skill-dir>/scripts/retro-ledger.mjs" query --scope "<project|global>" --cwd "<workspace>" --format json
    ```
    写入后用相同 `--scope` 执行 `query --format json` 核对落位：`applied` 在 `followThrough[]`（且 `missingFiles`、`unverifiedFiles` 均为空），`deferred` 在 `deferredItems[]`，`rejected` 在 `rejectedKeys[]`。
@@ -42,6 +42,7 @@
 提出改进前，先判断问题是否属**条件可机器判定、靠口头提醒仍反复漏跑或误改**的机械约束：
 
 1. **跨宿主护栏优先**：优先新增或加固确定性脚本、`package.json` script、构建校验或 Git Hook，而非继续追加提示词；文档/Skill 遵循仓库 `AGENTS.md` 测试禁令（不写模拟对话行为测试）。
+   - **防过度工程边界**：护栏复杂度须匹配真实收益与输入分布；需要精确语法/结构判定时复用成熟解析器或运行时检查，不用手写正则/轻量词法器硬扛通用语言全部边角语法。
 2. **宿主专属 Hook（可选）**：仅确认环境运行 Claude Code（且项目用 `.claude/` hooks 或 `hookify`）时，可补充建议 Hook 或防呆规则，不将其强加为通用前提。
 3. **判断型规则进文档四层**：需结合上下文做语义权衡的准则，按 [SKILL.md 第 3 节](../SKILL.md#3-筛选落点与知识收获) 四层作用域落位。
 4. **常驻动作先看添乱风险**：每次默认执行的规定须确认高频适用且步骤完整；仅部分任务成立时写成带条件脚本/Hook 或写清适用边界。

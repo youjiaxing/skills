@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -180,6 +180,390 @@ test("retro-ledger 强制执行 TTL 过期（保留安全红线）、硬上限�
   assert.equal(q.followThrough.length, 1);
   assert.deepEqual(q.followThrough[0].missingFiles, ["missing-script.mjs"]);
   assert.equal(q.followThrough[0].followThrough.status, "ineffective");
+});
+
+test("retro-ledger 支持 50 文件上限、--replace-files、--commit 筛选、核销失效重置及跨仓/子目录 --touch 隔离", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "yjx-ledger-filter-"));
+  const stateDir = path.join(root, "state");
+  const repoDir = path.join(root, "repo");
+  const repoB = path.join(root, "repo-b");
+  await mkdir(path.join(repoDir, "tools", "a"), { recursive: true });
+  await mkdir(path.join(repoDir, "tools", "b"), { recursive: true });
+  await mkdir(path.join(repoB, "tools", "a"), { recursive: true });
+  await writeFile(path.join(repoDir, "tools", "a", "one.js"), "// one\n");
+  await writeFile(path.join(repoDir, "tools", "b", "two.js"), "// two\n");
+  await writeFile(path.join(repoB, "tools", "a", "one.js"), "// other repo\n");
+  execFileSync("git", ["init"], { cwd: repoDir, stdio: "ignore" });
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  // 1. Over-cap relatedFiles (>50) surfaces truncatedFiles & warnings instead of silent drop
+  const manyFiles = Array.from({ length: 53 }, (_, i) => `tools/a/f${i}.js`);
+  const overCap = recordDecision({
+    stateDir,
+    scope: "project",
+    cwd: repoDir,
+    patternKey: "many-files-key",
+    decision: "applied",
+    summary: "Over cap test",
+    commit: "abc1234",
+    relatedFiles: manyFiles,
+    sessionId: "s1",
+    nowIso: "2026-12-17T01:00:00.000Z",
+  });
+  assert.equal(overCap.result.entry.relatedFiles.length, 50);
+  assert.equal(overCap.result.entry.commit, "abc1234");
+  assert.deepEqual(overCap.result.truncatedFiles, ["tools/a/f50.js", "tools/a/f51.js", "tools/a/f52.js"]);
+  assert.equal(overCap.result.warnings.length, 1);
+
+  // 2. --replace-files replaces stored relatedFiles cleanly instead of appending behind old entries
+  const replaced = recordDecision({
+    stateDir,
+    scope: "project",
+    cwd: repoDir,
+    patternKey: "many-files-key",
+    decision: "applied",
+    summary: "Replaced files test",
+    relatedFiles: ["tools/a/one.js"],
+    replaceFiles: true,
+    sessionId: "s1",
+    nowIso: "2026-12-17T02:00:00.000Z",
+  });
+  assert.deepEqual(replaced.result.entry.relatedFiles, ["tools/a/one.js"]);
+  assert.equal(replaced.result.entry.commit, "abc1234");
+  assert.equal(replaced.result.truncatedFiles, undefined);
+
+  // 3. Second verified decision touching tools/b/two.js
+  recordDecision({
+    stateDir,
+    scope: "project",
+    cwd: repoDir,
+    patternKey: "verified-b-key",
+    decision: "applied",
+    summary: "Already verified on tools/b",
+    commit: "def5678",
+    relatedFiles: ["tools/b/two.js"],
+    sessionId: "s1",
+    nowIso: "2026-12-17T03:00:00.000Z",
+  });
+  markFollowThrough({
+    stateDir,
+    scope: "project",
+    cwd: repoDir,
+    patternKey: "verified-b-key",
+    status: "verified",
+    note: "passed",
+    nowIso: "2026-12-17T03:05:00.000Z",
+  });
+
+  // 4. --pending-only hides verified entries; --touch matches file or parent directory
+  const pending = queryLedger({ stateDir, scope: "project", cwd: repoDir, pendingOnly: true });
+  assert.deepEqual(pending.followThrough.map((f) => f.patternKey), ["many-files-key"]);
+
+  const touchDir = queryLedger({ stateDir, scope: "project", cwd: repoDir, touchedFiles: ["tools/a"] });
+  assert.deepEqual(touchDir.followThrough.map((f) => f.patternKey), ["many-files-key"]);
+  assert.deepEqual(touchDir.followThrough[0].matchedTouchedFiles, ["tools/a/one.js"]);
+
+  const touchAbs = queryLedger({
+    stateDir,
+    scope: "project",
+    cwd: repoDir,
+    touchedFiles: [path.join(repoDir, "tools", "b", "two.js")],
+  });
+  assert.deepEqual(touchAbs.followThrough.map((f) => f.patternKey), ["verified-b-key"]);
+
+  // 5. CLI flags round-trip (--commit, --replace-files, --pending-only, --touch)
+  const cliWrite = JSON.parse(
+    await runCli([
+      "record-decision",
+      "--state-dir",
+      stateDir,
+      "--scope",
+      "project",
+      "--cwd",
+      repoDir,
+      "--pattern-key",
+      "verified-b-key",
+      "--decision",
+      "applied",
+      "--summary",
+      "Re-applied with new commit",
+      "--commit",
+      "fed987654321",
+      "--file",
+      "tools/b/two.js",
+      "--replace-files",
+      "--session-id",
+      "s2",
+    ])
+  );
+  assert.equal(cliWrite.ok, true);
+  assert.equal(cliWrite.entry.commit, "fed987654321");
+  // Changing commit on an applied entry must clear stale followThrough verification
+  assert.equal(cliWrite.entry.followThrough, null);
+
+  // query --commit filters by short prefix or full SHA, and --pending-only now surfaces the re-applied entry
+  const cliJson = JSON.parse(
+    await runCli([
+      "query",
+      "--state-dir",
+      stateDir,
+      "--scope",
+      "project",
+      "--cwd",
+      repoDir,
+      "--pending-only",
+      "--commit",
+      "fed9876",
+      "--commit",
+      "0000000",
+      "--touch",
+      "tools/b/two.js",
+      "--format",
+      "json",
+    ])
+  );
+  assert.deepEqual(cliJson.followThrough.map((f) => f.patternKey), ["verified-b-key"]);
+  assert.equal(cliJson.followThrough[0].commit, "fed987654321");
+  // Short stored commit must NOT reverse-match an unverified longer query SHA
+  const noReverseMatch = queryLedger({
+    stateDir,
+    scope: "project",
+    cwd: repoDir,
+    commit: "abc1234ffffffff",
+  });
+  assert.deepEqual(noReverseMatch.followThrough, []);
+
+  // 6. Cross-repo isolation for legacy global entries without baseRoot, and subdirectory query parity
+  recordDecision({
+    stateDir,
+    scope: "global",
+    cwd: repoDir,
+    patternKey: "global-repo-a",
+    decision: "applied",
+    summary: "Global entry anchored in repoA",
+    relatedFiles: ["tools/a/one.js"],
+    sessionId: "s1",
+    nowIso: "2026-12-17T04:00:00.000Z",
+  });
+  // Subdirectory query with --scope global must resolve relative touch against git repo root just like --scope all
+  const subDirGlobal = queryLedger({
+    stateDir,
+    scope: "global",
+    cwd: path.join(repoDir, "tools", "a"),
+    touchedFiles: ["tools/a/one.js"],
+  });
+  assert.deepEqual(subDirGlobal.followThrough.map((f) => f.patternKey), ["global-repo-a"]);
+  // Query from repoB with identical relative path must NOT match repoA's global entry
+  const fromRepoB = queryLedger({
+    stateDir,
+    scope: "global",
+    cwd: repoB,
+    touchedFiles: ["tools/a/one.js"],
+  });
+  assert.deepEqual(fromRepoB.followThrough, []);
+
+  // Legacy global entry without baseRoot must NOT false-match repoB by bare relative path
+  const globalPath = path.join(stateDir, "global.json");
+  const globalData = JSON.parse(await readFile(globalPath, "utf8"));
+  globalData.decisions.push({
+    patternKey: "legacy-no-baseroot",
+    decision: "applied",
+    summary: "Legacy entry missing baseRoot",
+    target: "tools/a/one.js",
+    relatedFiles: ["tools/a/one.js"],
+    sessions: ["s0"],
+    decidedAt: "2026-12-17T00:00:00.000Z",
+    followThrough: null,
+  });
+  globalData.decisions.push({
+    patternKey: "legacy-target-only-no-baseroot",
+    decision: "applied",
+    summary: "Legacy target-only entry",
+    target: "tools/a/one.js",
+    relatedFiles: [],
+    sessions: ["s0"],
+    decidedAt: "2026-12-17T00:01:00.000Z",
+    followThrough: null,
+  });
+  await writeFile(globalPath, JSON.stringify(globalData, null, 2), "utf8");
+  const updatedLegacyTargetOnly = recordDecision({
+    stateDir,
+    scope: "global",
+    cwd: repoB,
+    patternKey: "legacy-target-only-no-baseroot",
+    decision: "applied",
+    summary: "Summary updated from repoB",
+    sessionId: "s1",
+    nowIso: "2026-12-17T00:02:00.000Z",
+  });
+  assert.equal(updatedLegacyTargetOnly.result.entry.baseRoot, undefined);
+  const legacyFromB = queryLedger({
+    stateDir,
+    scope: "global",
+    cwd: repoB,
+    touchedFiles: ["tools/a/one.js"],
+  });
+  assert.deepEqual(legacyFromB.followThrough, []);
+
+  // Windows-style drive-letter / case-insensitive absolute path matching
+  globalData.decisions.push({
+    patternKey: "win-path-entry",
+    decision: "applied",
+    summary: "Windows path entry",
+    relatedFiles: ["C:\\Repo\\Tools\\App.js", "\\\\Server\\Share\\Docs\\Rule.md"],
+    sessions: ["s0"],
+    decidedAt: "2026-12-17T04:05:00.000Z",
+    followThrough: null,
+  });
+  await writeFile(globalPath, JSON.stringify(globalData, null, 2), "utf8");
+  const winMatch = queryLedger({
+    stateDir,
+    scope: "global",
+    cwd: repoB,
+    touchedFiles: ["c:/repo/tools"],
+  });
+  assert.deepEqual(winMatch.followThrough.map((f) => f.patternKey), ["win-path-entry"]);
+  const uncMatch = queryLedger({
+    stateDir,
+    scope: "global",
+    cwd: repoB,
+    touchedFiles: ["\\\\server\\share\\docs\\rule.md"],
+  });
+  assert.deepEqual(uncMatch.followThrough.map((f) => f.patternKey), ["win-path-entry"]);
+
+  // Cross-repo merge after A-repo file is deleted must preserve original baseRoot and qualify B-repo file
+  await rm(path.join(repoDir, "tools", "a", "one.js"), { force: true });
+  markFollowThrough({
+    stateDir,
+    scope: "global",
+    cwd: repoDir,
+    patternKey: "global-repo-a",
+    status: "verified",
+    note: "verified in repoA",
+    nowIso: "2026-12-17T04:06:00.000Z",
+  });
+  const mergedCrossRepo = recordDecision({
+    stateDir,
+    scope: "global",
+    cwd: repoB,
+    patternKey: "global-repo-a",
+    decision: "applied",
+    summary: "Merged another file from repoB",
+    relatedFiles: ["tools/a/one.js"],
+    sessionId: "s2",
+    nowIso: "2026-12-17T04:07:00.000Z",
+  });
+  assert.equal(mergedCrossRepo.result.entry.followThrough, null);
+  // Original relative path stays anchored to repoA; only repoB's qualified absolute path matches repoB
+  const repoBHit = queryLedger({
+    stateDir,
+    scope: "global",
+    cwd: repoB,
+    touchedFiles: ["tools/a/one.js"],
+  });
+  assert.deepEqual(repoBHit.followThrough.map((f) => f.patternKey), ["global-repo-a"]);
+  assert.equal(repoBHit.followThrough[0].matchedTouchedFiles.length, 1);
+  assert.equal(path.isAbsolute(repoBHit.followThrough[0].matchedTouchedFiles[0]), true);
+
+  // Cross-repo --replace-files with identical relative path must invalidate previous verified status
+  markFollowThrough({
+    stateDir,
+    scope: "global",
+    cwd: repoDir,
+    patternKey: "global-repo-a",
+    status: "verified",
+    note: "re-verified",
+    nowIso: "2026-12-17T04:08:00.000Z",
+  });
+  // Even when the target relative file does not exist in repoB, explicit --replace-files anchors to repoB
+  const replacedCrossRepo = recordDecision({
+    stateDir,
+    scope: "global",
+    cwd: repoB,
+    patternKey: "global-repo-a",
+    decision: "applied",
+    summary: "Replaced with repoB relative path",
+    relatedFiles: ["tools/b/two.js"],
+    replaceFiles: true,
+    sessionId: "s3",
+    nowIso: "2026-12-17T04:09:00.000Z",
+  });
+  assert.equal(replacedCrossRepo.result.entry.followThrough, null);
+  assert.equal(replacedCrossRepo.result.entry.baseRoot, repoB);
+
+  // Real git commit short SHA expands to full SHA at write time so cross-repo/full-SHA queries match reliably
+  execFileSync("git", ["init"], { cwd: repoB, stdio: "ignore" });
+  execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "add", "."], { cwd: repoB, stdio: "ignore" });
+  execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "init"], { cwd: repoB, stdio: "ignore" });
+  const repoBFullSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoB, encoding: "utf8" }).trim();
+  const repoBShortSha = repoBFullSha.slice(0, 7);
+  const storedGitCommit = recordDecision({
+    stateDir,
+    scope: "global",
+    cwd: repoB,
+    patternKey: "global-repo-a",
+    decision: "applied",
+    summary: "Recorded with short git SHA in repoB",
+    commit: repoBShortSha,
+    sessionId: "s4",
+    nowIso: "2026-12-17T04:09:30.000Z",
+  });
+  assert.equal(storedGitCommit.result.entry.commit, repoBFullSha);
+  const hitByFullSha = queryLedger({
+    stateDir,
+    scope: "global",
+    cwd: repoB,
+    commit: repoBFullSha,
+  });
+  assert.deepEqual(hitByFullSha.followThrough.map((f) => f.patternKey), ["global-repo-a"]);
+
+  // 7. Explicit --replace-files with empty list stays cleared even after a summary-only follow-up update
+  recordDecision({
+    stateDir,
+    scope: "project",
+    cwd: repoDir,
+    patternKey: "cleared-files-key",
+    decision: "applied",
+    summary: "Initial with target",
+    target: "tools/a/one.js",
+    relatedFiles: ["tools/a/one.js"],
+    sessionId: "s1",
+    nowIso: "2026-12-17T04:10:00.000Z",
+  });
+  recordDecision({
+    stateDir,
+    scope: "project",
+    cwd: repoDir,
+    patternKey: "cleared-files-key",
+    decision: "applied",
+    summary: "Cleared related files",
+    relatedFiles: [],
+    replaceFiles: true,
+    sessionId: "s2",
+    nowIso: "2026-12-17T04:11:00.000Z",
+  });
+  recordDecision({
+    stateDir,
+    scope: "project",
+    cwd: repoDir,
+    patternKey: "cleared-files-key",
+    decision: "applied",
+    summary: "Summary-only follow-up update",
+    sessionId: "s3",
+    nowIso: "2026-12-17T04:12:00.000Z",
+  });
+  const afterClear = queryLedger({
+    stateDir,
+    scope: "project",
+    cwd: repoDir,
+    touchedFiles: ["tools/a/one.js"],
+  });
+  assert.equal(afterClear.followThrough.some((f) => f.patternKey === "cleared-files-key"), false);
+
+  // 8. CLI rejects missing flag values and invalid numeric flags
+  await assert.rejects(() => runCli(["query", "--touch", "--pending-only"]), /--touch requires a value/);
+  await assert.rejects(() => runCli(["query", "--limit", "-3"]), /--limit must be a positive integer/);
+  await assert.rejects(() => runCli(["query", "--min-sessions", "0"]), /--min-sessions must be a positive integer/);
 });
 
 test("mine-sessions 基于 T3 nativeThreadRef 对 Codex/Claude 去重，过滤噪声与窄窗口，并聚合故障/短语", async (t) => {
