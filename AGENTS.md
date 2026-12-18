@@ -52,32 +52,22 @@ directories or machine-specific paths. Relative references within the same skill
 package remain valid. If a required skill is unavailable, report the missing
 dependency rather than guessing its path or copying its workflow.
 
-## Model Image Inputs
+## Model Media Inputs
 
-When adding or changing a skill that asks a model to inspect images, screenshots
-or video frames, allow simple, one-off reading directly through the host's visual
-capability. Choose isolation when expected visual-context accumulation and repeated
-inspection justify a separate call's fixed overhead, or when isolation is explicitly
-required. Judge the task as a whole, not a fixed image-count threshold. Direct reading
-does not require loading the image skill or running its preparation/dispatch flow.
-For the isolated branch, invoke the installed `yjx-image-reading` skill by name and
-declare that dependency at the read site; reuse its input preparation (including
-lossless/WebP preparation and ultra-long image tiling) and read-only observation
-rather than duplicating compression, tiling or dispatch rules.
+Allow simple, one-off image checks directly through the host. Judge the whole
+task before opening files. For sustained screenshots, batches, long-image
+tiles, animation, audio or video, default to isolated observation through
+the installed `yjx-media-reading` skill. Declare that dependency at the read
+site. Reuse its preparation, tiling, clipping and read-only dispatch rules.
+Only bring back selected stills for necessary primary judgement when permitted.
+If isolation is required but unavailable, report the gap.
 
-When inspecting long-image tiles (`tiles`) or dense-text images, pass
-`detail: "original"` to `view_image` and load tiles in parallel within a single
-turn rather than serially across turns or writing ad-hoc crop scripts.
-
-Keep source acquisition, action authority, necessary evidence coverage and
-task-specific state checks with the calling skill on both paths. Reassess later
-images if a one-off task becomes sustained visual work; images already received
-by the primary remain in its context. Document host limitations and do not claim
-isolation when tools automatically return images, nor print raw image payloads into
-the conversation. Report a blocker when required isolation is unavailable. Forwarding
-an image without model inspection does not require a visual task. Static checks alone
-do not establish runtime isolation or cost savings; retain actual-path verification
-requirements and unverified status.
+Keep source acquisition, authority, evidence requirements, delivery and
+post-action checks with the caller. For dense text and long images, load
+ordered tiles together at original resolution (use `detail: "original"` when
+supported). Do not print raw media payloads. Distinguish verified local files,
+observed frames, continuous playback and audible intervals. Static checks do
+not establish runtime isolation or savings.
 
 ## Temporary Research
 

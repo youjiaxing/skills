@@ -46,7 +46,7 @@ disable-model-invocation: true
 
 保留被测方原始 HTML。`scripts/validate-pelican.mjs` 只提供语法/引用线索；圆形数量、命名和动画标签不能证明画面有正确部件或动作。缺少完整文档记“未完成”；外部依赖和运行错误需结合浏览器证据确认，静态扫描未发现引用不等于已证明无网络请求。
 
-视觉验收读取 [证据与画面标准](bank/pelican/rubric.md)：在宿主浏览器实际运行原文，保存控制台/网络证据；按明确的动画时间点覆盖关键相位。按名称发现并调用已安装的 `yjx-image-reading`，复用其准备与只读观察流程。视觉派发处执行：**Start every subagent with a fresh context window (do not fork the current conversation).** 观察者一次收到本次问题所需帧与时间点，返回逐项观察及不确定性。
+视觉验收读取 [证据与画面标准](bank/pelican/rubric.md)：在宿主浏览器实际运行原文，保存控制台/网络证据；按明确的动画时间点覆盖关键相位。按名称发现并调用已安装的 `yjx-media-reading`，复用其准备与只读观察流程。视觉派发处执行：**Start every subagent with a fresh context window (do not fork the current conversation).** 观察者一次收到本次问题所需帧与时间点，返回逐项观察及不确定性。
 
 预览器要求改高度等适配时保留独立副本、变更说明及两份哈希；适配副本的成功不能冒充原文运行通过。工具自动回图导致主会话已收到图片时如实披露，不能事后声称视觉上下文已隔离。缺少隔离读图、原文运行证据或关键相位时，相关条目保持待复核，不补做没有授权的新模型调用。
 
