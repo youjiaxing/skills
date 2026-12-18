@@ -124,7 +124,7 @@ function isAnyAbsolutePath(rawPath) {
 function realpathWithFallback(targetPath) {
   const resolved = path.resolve(targetPath);
   try {
-    return fs.realpathSync(resolved);
+    return fs.realpathSync.native(resolved);
   } catch {
     const tail = [];
     let cur = resolved;
@@ -134,7 +134,7 @@ function realpathWithFallback(targetPath) {
       tail.unshift(path.basename(cur));
       cur = parent;
       try {
-        return path.join(fs.realpathSync(cur), ...tail);
+        return path.join(fs.realpathSync.native(cur), ...tail);
       } catch {}
     }
   }
@@ -154,7 +154,7 @@ function resolveRelativeUnderRoot(rootPath, relPath) {
   if (!rootNorm || !relNorm) return null;
   if (/^[a-z]:\//.test(rootNorm) || /^\/\/[^/]/.test(rootNorm)) {
     const joined = path.win32.resolve(rootNorm.replace(/\//g, "\\"), relNorm.replace(/\//g, "\\"));
-    return normalizeComparableAbs(joined);
+    return normalizeComparableAbs(process.platform === "win32" ? realpathWithFallback(joined) : joined);
   }
   return normalizeComparableAbs(realpathWithFallback(path.resolve(rootNorm, relNorm)));
 }
@@ -165,7 +165,9 @@ function canonicalizeMatchPath(rawPath, baseRoot) {
   if (!norm) return { abs: null, rel: null, unverified: false };
   if (isAnyAbsolutePath(trimmed)) {
     const resolved = isWinAbsolutePath(trimmed)
-      ? path.win32.resolve(trimmed.replace(/\//g, "\\"))
+      ? process.platform === "win32"
+        ? realpathWithFallback(trimmed)
+        : path.win32.resolve(trimmed.replace(/\//g, "\\"))
       : realpathWithFallback(trimmed);
     const abs = normalizeComparableAbs(resolved);
     return { abs, rel: null, unverified: false };
