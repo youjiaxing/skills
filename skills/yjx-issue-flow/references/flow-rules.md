@@ -51,11 +51,15 @@
   - Git 不允许两个 worktree 同时 `checkout` 同一个本地集成基线分支。因此并行 worker **不得尝试在自己的 worktree 中 checkout 主集成基线分支**。
   - **第一阶段（Worker 分支内同步与自验）**：worker 在自身 worktree 分支上完成开发后，先将主工作区当前的集成基线分支 merge/rebase 到自己的 issue 分支中，消解代码冲突，运行验证与必需的评审，随后提交并返回 `Result: ready-to-integrate`、验证所基于的 `Baseline SHA` 与分支 `Delivery SHA`。
   - **第二阶段（协调器主工作区合入与重验门禁）**：协调器在主工作区按完成顺序串行处理 `ready-to-integrate` 的分支：
-    1. 若 worker 报告的 `Baseline SHA` 等于当前集成基线 `HEAD`，协调器直接将该分支合入（fast-forward 或 merge）集成基线。
+    - **每次合入前固定版本**：按派发记录核对 worker 仓库、worktree 路径与专属分支。在该 worktree 用 `git symbolic-ref -q HEAD` 确认当前引用为预期的 `refs/heads/<branch>`，用 `git rev-parse --verify --end-of-options 'HEAD^{commit}'` 取得完整提交 ID，须与最新有效就绪报告中的 `Delivery SHA` 完全相同。
+    - 无法核实、分离 HEAD、`pending` 或版本不符时，暂停该票合入并撤销旧就绪结论，交原 worker 核实差异、补齐验证与必要复审后重新报告。以下两条路径均只将核实过的 **`Delivery SHA`** 作为合入来源，不再解析可变分支名作为合入参数。
+
+    1. 若 worker 报告的 `Baseline SHA` 等于当前集成基线 `HEAD`，协调器将固定提交合入（fast-forward 或 merge）集成基线。
     2. 若期间已有其它并行 worker 合入导致集成基线 `HEAD` 前进：
        - 协调器尝试在主工作区干净合入；若出现任何 Git 合并冲突，立即执行 `git merge --abort`（协调器绝不手动改代码解冲突），恢复原 worker 会话并传入新基线 SHA，要求其在自身 worktree 中同步新基线、解冲突、重跑验证与必要评审后再次交回。
        - 若无冲突合入，协调器必须在关闭票据前重跑该票据报告的定向验证命令（若两张票修改了同一模块或共享契约，也可唤醒原 worker 基于新基线重验），防止无文本冲突的语义回归。
-    3. 集成验证通过后，完成 tracker 关票，并在确认 `Delivery SHA` 已是集成基线的祖先提交且该 worktree 内 `git status --porcelain` 为空后，安全移除该 worktree。
+    3. 集成验证通过后，每次关票前（含第 6 节的关票重试）复核上述工作区身份和版本，并确认 `Delivery SHA` 是当前集成基线的祖先。核查失败时保留已合入记录和现场，暂停关票与清理，交原 worker 核实差异，不自动重复合入。
+    4. 关票成功后，移除 worktree 前再次核实身份、版本、祖先关系及 `git status --porcelain` 为空。任一条件不满足时保留现场，报告清理未完成，不重复关票。
 
 ## 6. 协调续接、故障恢复与状态分离
 
@@ -63,7 +67,7 @@
 - **等待方式**：优先使用宿主支持的事件或有界长等待，只响应有意义的状态变化；等待超时且待办仍在时继续等待，禁止短周期轮询。在 `wait_threads` 循环内静默过滤 `timedOut: true` 且状态与最新消息未变化的中间轮询（可复用 [`../scripts/issue-flow-threads.mjs`](../scripts/issue-flow-threads.mjs) 的 `filter-wait-poll`），仅在 `wake !== null`、报错或状态脱离 `active` 时输出到上下文。宿主已支持持续等待时，不得仅因 worker 已派发就结束当前协调轮次，再用定时唤醒顶替续接。
 - **交还条件**：范围内可执行工作已完成、只剩真实人工门禁或有限重试后仍无法解决的阻塞且无独立工作可推进、用户要求暂停，或宿主能力确实无法支持继续执行时，才结束当前协调轮次。未完成时保留原 worker、实际状态和下一步所需的恢复指针，说明继续所需的最小条件。宿主无法持续等待时，可在已有授权及宿主规则允许范围内使用实际可用的定时续接等机制，核实已建立后再说明如何续接；若无可用机制，则明确恢复需要的用户动作，不假定结束后会自动唤醒。
 - **跨重启与中断恢复**：独立会话/任务（Session/Task）在 Agent 重启后依然存在。恢复中断的运行或遇到默认 `list_threads` 漏检 `source=unknown` / 自定义 provider 会话时，先读取 tracker 状态、Git 分支/worktree 状态以及已有的 worker 会话记录，并可通过 `node <skill-dir>/scripts/issue-flow-threads.mjs resolve-thread --cwd <worktree-path>` 只读调用 `codex app-server` `thread/list` 解析正式 `threadId`；优先重连并继续未完成的原 worker 会话，不要盲目重开重复会话。
-- **受限宿主的评审兜底**：若运行宿主不支持独立顶层会话编排、且其子代理被禁止再次派生子代理（导致 worker 内部运行 `yjx-implement` 时无法启动 `/code-review` 子代理），worker 在完成实现与适用验证路径后上报评审材料，由协调器在一级上下文代为启动双轴独立评审子代理（`Start every subagent with a fresh context window (do not fork the current conversation).`）。
+- **受限宿主的评审兜底**：worker 无法嵌套派发时，按 [交接契约](worker-contract.md) 返回 `needs-coordinator-review`。协调器按所选 handler 的评审要求代派。使用 `yjx-implement` 时，通过宿主技能发现机制定位 `yjx-code-review`，按实施模式在一级上下文并行派发双轴独立审阅者（Start every subagent with a fresh context window (do not fork the current conversation).）。核对 worker 的实际工作区、同步后的基线和待交付内容。缺依赖、无法独立审查或只能访问主工作区而看不到 worker 完整改动时，保持待代审状态并报告缺口。
 - **代码交付与 Tracker 写入分离**：若代码已合入集成基线且验证通过，但更新/关闭 tracker 时遇到网络或工具临时错误，将该票标记为 `closeout-retry-needed` 并仅重试 tracker 写入；绝不重复执行代码开发，也不回滚已合入的正确提交。
 
 

@@ -45,9 +45,9 @@
 
 ## Phase 4 审查材料映射表
 
-向 `/code-review` 双轴（Standards 与 Spec）传递共同 Decision Context 时，除选定方案、主要成本、被拒分支及理由、剩余假设与风险边界外，按实际路径附上对应证据（混合变更分开列出）：
+向 `yjx-code-review` 双轴（Standards 与 Spec）传递共同 Decision Context 时，除选定方案、主要成本、被拒分支及理由、剩余假设与风险边界外，按实际路径附上对应证据（混合变更分开列出）：
 
-| 路径 | 传递给 `/code-review` 的证据内容 |
+| 路径 | 传递给 `yjx-code-review` 的证据内容 |
 | --- | --- |
 | `red-green` 切片 | 可定位命令、针对目标的 red 与 green 结果、先红后绿执行顺序 |
 | `refactor-green` | 重构前后均 pass 的可定位 green 命令与结果，及有效覆盖保持说明 |

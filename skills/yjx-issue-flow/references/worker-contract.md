@@ -8,7 +8,7 @@
 
 - **Issue 指针**：目标 issue 在项目 tracker 中的原生标识或本地文件路径（如 `#42` 或 `.scratch/<feature>/issues/02-xxx.md`）；
 - **项目与 Tracker 合同指针**：`AGENTS.md`、`docs/agents/issue-tracker.md`、`docs/agents/triage-labels.md`（及适用时的 `docs/agents/local-tracker.json`）路径；
-- **执行与评审技能指针**：选定的 handler skill（如 `yjx-implement`）；
+- **执行与评审技能指针**：选定的 handler skill 及其评审依赖（如 `yjx-implement` 和 `yjx-code-review`），按注册名由宿主发现；
 - **工作区与基线指针**：
   - 当前工作区模式：`local`（原地串行）或 `worktree`（独立 worktree 路径与专属 issue 分支名）；
   - 集成基线分支名与当前基准 commit SHA（`Baseline SHA`）；
@@ -43,7 +43,7 @@ Result: completed | ready-to-integrate | needs-coordinator-review | blocked | ne
 Handler: <使用的 skill 或 generic worker>
 Workspace: local | worktree (<worktree 路径与分支名>)
 Baseline SHA: <验证所基于的集成基线 commit SHA>
-Delivery SHA: <本票已提交的 HEAD commit SHA>
+Delivery SHA: <本票交付提交的完整 SHA，待代审且当前版本尚未提交时填 pending>
 Scope: <实际修改模块与行为摘要>
 Acceptance:
   - <验收标准条目>: passed | not-run | blocked
@@ -59,6 +59,9 @@ Next action: <仅在 Result 非 completed 时填写具体后续动作>
 ### 完成状态判据
 
 - **`Result: completed`（`local` 模式终态，或协调器完成主工作区合入与关票后的最终记账）**：要求本票需求、验收标准、相关验证、项目必需独立评审、集成基线合入以及 tracker 关票全部完成。仅凭文字报告不能关闭 issue。
-- **`Result: ready-to-integrate`（`worktree` 并行模式 worker 终态）**：要求本票需求、基于 `Baseline SHA` 的分支同步与冲突消解、验证、必需独立评审和 worker 分支本地 commit（`Delivery SHA`）全部完成，等待协调器在主工作区合入集成基线并执行 tracker 关票。协调器针对 `ready-to-integrate` 发出的定向返工或补证消息使上一份就绪结论立即失效；下一份完成报告须附针对该缺口的新核查结果，并重新给出新的 `ready-to-integrate` 或写明具体阻塞原因的 `blocked` / `needs-human`。
-- **`Result: needs-coordinator-review`（禁止嵌套子代理的受限宿主过渡态）**：要求本票需求、验证及评审输入材料（决策上下文、适用验证路径证据与 diff 基线）已就绪，等待协调器代为完成独立评审子代理核查；评审通过后方可转入 `completed` 或 `ready-to-integrate`。
+- **`Result: ready-to-integrate`（`worktree` 并行模式 worker 终态）**：要求本票需求、基于 `Baseline SHA` 的分支同步与冲突消解、验证、必需独立评审和 worker 分支本地 commit（`Delivery SHA`）全部完成，等待协调器在主工作区合入集成基线并执行 tracker 关票。
+  - 报告前核对交付提交的实际内容与已评审、已验证的交付范围一致。若提交钩子或后续修改改变了内容，先补齐受影响的验证和必要独立复审，再报告该提交的完整 SHA。
+  - 协调器要求返工或补证后，原就绪结论立即失效。下一份报告须附新的核查结果。修复并验证后仍需协调器代审时，重新返回 `needs-coordinator-review`。满足全部就绪条件后才可重新报告 `ready-to-integrate`，并填写实际交付提交的 SHA。其他阻塞按原因报告 `blocked` 或 `needs-human`。
+- **`Result: needs-coordinator-review`（禁止嵌套子代理的受限宿主过渡态）**：要求本票需求、验证及评审输入材料（实际工作区路径、任务起点及已有改动、同步后的集成基线、待交付版本与未提交内容依据、决策上下文和适用验证证据）已就绪，等待协调器代为完成独立评审子代理核查；评审通过后方可转入 `completed` 或 `ready-to-integrate`。
+  - 首次代审和返工复审均以当前待交付内容为准。尚未提交时不得沿用旧交付 SHA。`pending` 仅表示等待提交，不参与合入、祖先校验或工作区清理。
 

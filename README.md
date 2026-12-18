@@ -67,7 +67,10 @@ npx skills add youjiaxing/skills --skill yjx-grill
 - **`yjx-to-spec`**：检查讨论共识、对齐产物或规划图的就绪程度；关键承诺不完整时停止，通过后直接在项目配置的正式目标创建或修订规格。按领域组织契约、行为边界、不变量与验收依据，允许不改变关键承诺的实现自由；具体规则见 [skill](skills/yjx-to-spec/SKILL.md)。
 - **`yjx-to-tickets`**：将实现计划、规格说明书或会话共识拆解为单会话无损收敛、因果自洽、声明显式阻塞依赖且具备可证伪验收标准的示踪弹任务票据。
 
-### 3. 手术级精准实施 (Surgical Implementation)
+### 3. 实施与独立评审
+
+- **[`yjx-code-review`](skills/yjx-code-review/SKILL.md)** 支持单独审查工作区、提交、区间、分支和 PR。按风险选择当前 Agent 或独立审阅者，只读返回发现与覆盖范围。修复由调用方负责。
+- **安装依赖**　单独安装 `yjx-implement` 时需同时安装 `yjx-code-review`。实施时强制并行审查工程质量和需求符合性，缺少独立审阅能力时不能通过。`yjx-issue-flow` 为该流程代审时沿用同一要求。无需卸载上游 `code-review`。
 
 - **`yjx-implement`**：将对齐方案、架构设计、评审共识或任务工单落地为高可用生产级代码。按资产复用阶梯优先调用项目既有统一基础库，核心逻辑直击因果，杜绝为测而测的伪接口包装，内置 Pre-flight 基线勘测、梯度验证、零绿灯造假门禁与跨工单原子提交。
 

@@ -32,7 +32,7 @@ disable-model-invocation: true
 1. **Project Context**：加载适用项目规则，定位 owner repository / package 及 workspace 配置并在该上下文执行命令。
 2. **Contract**：从 spec、ticket 或已同意对话确认行为边界、责任归属与兼容性义务。输入为 tracker 工单编号或链接时，按项目 tracker 解析目标、读取正文与相关决策，并以标题和链接（本地工单用路径）说明对象；工单明确引用具有规范效力的规格文档时，同步读取相关条款与跨票约束并作为 Phase 4 评审依据；无法读取或目标不唯一时先澄清。材料已完整且身份明确时直接开始。区分 `需求`、`事实`、`决策`、`推断`，实施前解决关键歧义。
 3. **Lightweight Pre-flight**：确定非交互、有边界的构建与验证命令，避免在 pre-flight 跑耗时全量套件。
-4. **Review Baseline**：编辑前记录起始 commit 及已有 staged / unstaged / untracked 变更；保留已有工作并在共编文件内与本任务改动严格区分。
+4. **Review Baseline**：编辑前记录起始 commit 及已有 staged / unstaged / untracked 变更，保留足以区分共编内容的起始差异；保留已有工作并在共编文件内与本任务改动严格区分。
 5. **Branch Baseline**：从 `AGENTS.md` 或交付文档读取分支命名规则。有效分支直接沿用；detached checkout 或项目要求 feature branch 时先建合规分支（使用仓库前缀，否则回退 `agent/<agent-id>/<task-slug>`，不假设 `codex/` 通用）。
 
 *Completion Criterion*：需求、执行边界、验证方式及 review / branch 基线全部落定。
@@ -56,7 +56,9 @@ disable-model-invocation: true
 
 ### Phase 4：强制 Code Review
 
-1. **双轴独立评审**：使用 `/code-review` 并行开展 **Standards** 与 **Spec** 两轴独立审查（Start every subagent with a fresh context window (do not fork the current conversation).）。主代理的风险评估不能缩减任一轴。传递本 skill 路径、适用项目标准路径、owner 仓库、Phase 1 基线及覆盖全部待交付改动（committed / staged / unstaged / untracked）的对比命令（`git diff <baseline>`、`git status --porcelain -uall`、`git log <baseline>..HEAD --oneline`），要求子代理自行读取执行，不整篇粘贴文档或 diff。非交付一次性探针/辅助脚本在 Phase 5 前清理，不经由评审交付。
+1. **双轴独立评审**：通过宿主技能发现机制定位必需的 `yjx-code-review`，按实施评审模式并行开展 **Standards** 与 **Spec** 两轴独立审查（Start every subagent with a fresh context window (do not fork the current conversation).）。缺少技能时报告依赖并保持未完成。主代理的风险评估不能缩减任一轴。
+
+   传递实际 worktree、起始已有改动、同步后的基线（如有）、待交付版本、本 skill 路径、适用项目标准路径、owner 仓库、Phase 1 基线及覆盖全部待交付改动（committed / staged / unstaged / untracked）的对比命令（`git diff <baseline>`、`git status --porcelain -uall`、`git log <baseline>..HEAD --oneline`），要求子代理自行读取执行，不整篇粘贴文档或 diff。非交付一次性探针/辅助脚本在 Phase 5 前清理，不经由评审交付。
 2. **共同决策上下文（Decision Context）**：向两份 Reviewer prompt 传入相同上下文——选定方案与主要成本、被拒分支及理由、剩余假设与风险边界，以及按 [Phase 4 审查材料映射表](references/verification-gates.md#phase-4-审查材料映射表) 格式化的 Phase 2 证据（混合路径分开列明）。已拒绝分支仅因新证据、原拒绝理由矛盾、契约失败或新发现重大风险重开；`No new test` 只按实际证据与限制评判，不因缺新测试文件判缺陷。
 3. **缺陷判定与闭环**：正确性缺陷、回归、未满足需求、违背显式规则或有实质维护/资源后果的问题列为 blocking；纯风格偏好、无实质依据的架构标签、或仅呈现路径中无实质违约的微小视觉差异不判阻塞。修复所有已证实阻塞项并重跑受影响验证后，须取得**独立复审**；任一轴未能执行或争议阻塞未解时，如实报告阻塞并保持任务未完成。
 
@@ -69,7 +71,7 @@ disable-model-invocation: true
 
    | 明示边界 | 允许完成至 | 明确停止于 |
    | --- | --- | --- |
-   | 提交前需人工审查 | 验证与 `/code-review` 通过 | 本地 `git commit` 前 |
+   | 提交前需人工审查 | 验证与 `yjx-code-review` 实施评审通过 | 本地 `git commit` 前 |
    | 推送前止步 | 合规本地提交 | `git push` 前 |
    | PR 前止步 | 提交并推送分支 | 创建 PR 前 |
    | 合并前止步 | 提交、推送并建/更 PR | 合并 PR 前 |

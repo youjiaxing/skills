@@ -45,7 +45,7 @@ disable-model-invocation: true
 
 1. 按 [flow-rules.md 第 6 节](references/flow-rules.md#6-协调续接故障恢复与状态分离)保持协调续接，等待 worker 的有意义状态变化，再按以下对应步骤处理；派发成功只代表实施已启动。
 2. Worker 异常中断或失败时，优先重连并恢复原独立会话/任务；仅在原会话确认无法继续时创建替代 worker。限制重试次数，失败或触发 HIL 的 issue 仅阻塞自身及其下游，独立分支继续。
-3. 若回退到禁止嵌套子代理的受限宿主，当 worker 返回 `Result: needs-coordinator-review` 时，由协调器代为启动独立评审子代理（`Start every subagent with a fresh context window (do not fork the current conversation).`），通过后再推进集成，发现阻塞问题则交回该 worker 修复。
+3. 若回退到禁止嵌套子代理的受限宿主，当 worker 返回 `Result: needs-coordinator-review` 时，按 [代审规则](references/flow-rules.md#6-协调续接故障恢复与状态分离) 在 worker 实际工作区代为启动独立评审子代理（`Start every subagent with a fresh context window (do not fork the current conversation).`），结果交回原 worker，阻塞项修复并验证后须独立复审，通过后由原 worker 按授权完成交付，再按实际状态推进集成。
 4. 按选定的工作区轨道（`local` 原地完成，或 `worktree` 分支预同步后由协调器主工作区合入与清理）执行集成与 tracker 关票。
 5. 只有上游 issue **既合入集成基线、又完成 tracker 关票**后，才刷新 tracker 计算下一批 ready frontier 并解锁下游。
 *Completion Criterion*: 所有范围内非阻塞子 issue 均已按对应工作区轨道完成集成与 tracker 更新（或明确定位在 `blocked` / `needs-human` / `failed` 终态）；已集成的并行 worktree 已安全清理。

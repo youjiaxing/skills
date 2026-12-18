@@ -20,7 +20,7 @@
 
 - **问题**：
   1. 若在文档中硬编码 `Codex task`，会破坏本仓库跨 Claude Code、Codex、Antigravity 等多平台的通用性；
-  2. 若把 Worker 直接降级为协调器的普通内存态子代理（Subagent），会引入两个严重缺陷：一是部分 Agent 宿主禁止子代理再嵌套创建二级子代理，导致 Worker 在执行 `yjx-implement` 时无法启动 `/code-review` 的双轴独立评审子代理；二是普通子代理与当前回合强绑定，不如独立会话具备清晰的持久会话上下文。
+  2. 若把 Worker 直接降级为协调器的普通内存态子代理（Subagent），会引入两个严重缺陷：一是部分 Agent 宿主禁止子代理再嵌套创建二级子代理，导致 Worker 在执行 `yjx-implement` 时无法启动 `yjx-code-review` 的双轴独立评审子代理；二是普通子代理与当前回合强绑定，不如独立会话具备清晰的持久会话上下文。
 - **设计**：
   - 使用宿主无关的**独立顶层会话/任务（Independent Session/Task）**作为默认 Worker 载体。在支持会话编排的宿主中，Agent 重启后协调器会话与各 Worker 会话依然持久存在，可直接重连恢复，且 Worker 内部拥有完整的一级子代理委派能力。
   - 仅在不支持跨会话编排的宿主中回退到全新上下文隔离单元；若该宿主同时禁止子代理嵌套，则由 Worker 返回实现与验证证据包，交由拥有一级权限的协调器代为触发独立评审子代理。
@@ -56,7 +56,7 @@
 - [ ] **无单一平台硬编码**：`SKILL.md` 与 `references/` 正文中不再将 Worker 硬编码为 `Codex task/worker`，保持跨 Agent 宿主可移植表述。
 - [ ] **子代理上下文隔离原语齐全**：所有触发子代理的站点均显式包含 `Start every subagent with a fresh context window (do not fork the current conversation).`。
 - [ ] **保留 `local` 无 Worktree 轨道**：`local + serial` 模式畅通，绝不强制所有项目创建 Git worktree。
-- [ ] **并行 `worktree` 无检出冲突与基线回归门禁**：`worktree` 模式下 Worker 不 checkout 主集成基线分支；包含 `ready-to-integrate` 状态、`Baseline SHA` / `Delivery SHA` 核对、基线前进后的冲突退回原 Worker 机制以及无冲突合入后的验证门禁。
+- [ ] **并行 `worktree` 无检出冲突与基线回归门禁**：Worker 不 checkout 主集成基线分支。检查基线不变与前进两条路径均按已核实的完整 `Delivery SHA` 合入，保留冲突退回和无冲突重验要求。核对分支漂移时的返工、关票重试与清理边界。
 - [ ] **`./tmp/research` 与版本控制忽略保护**：前置共享探索固定写入 `./tmp/research/<run-slug>.md`，包含写入前的 Git 忽略检查与收尾时的按文件精准清理。
 - [ ] **指针优先交接**：`worker-contract.md` 通过上下文指针传递 issue 与文档位置，不要求复制粘贴整篇 issue 正文。
 - [ ] **单一真源与阶段门禁**：`SKILL.md` 四个阶段均具备可核验的 `*Completion Criterion*`，且与 `references/` 之间无大段重复条文。

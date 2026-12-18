@@ -4,7 +4,7 @@ Read this document when reviewing or changing the skill, not during ordinary exe
 
 ## 1. Lineage & Abstraction Level
 
-`yjx-implement` adapts Matt Pocock's thin `/implement` command into a scope-aware implementation workflow. It retains mandatory two-axis review through `/code-review` and restores default red-green slices for admitted behavior tests, while avoiding a universal full-suite requirement or a requirement to manufacture low-value tests. Project rules or explicit user direction may impose a narrower delivery boundary, including required human review.
+`yjx-implement` adapts Matt Pocock's thin `/implement` command into a scope-aware implementation workflow. It retains mandatory two-axis review through `yjx-code-review` and restores default red-green slices for admitted behavior tests, while avoiding a universal full-suite requirement or a requirement to manufacture low-value tests. Project rules or explicit user direction may impose a narrower delivery boundary, including required human review.
 
 Ousterhout's deep modules and information hiding, cohesion and coupling, YAGNI, compatibility, and cost models provide the engineering vocabulary. Each leading term carries a short operational meaning in the runtime document. These principles support judgment across languages and architectures; they do not prescribe a universal code shape.
 
@@ -76,7 +76,7 @@ A structural self-check cannot replace independent review, and a comparison endi
 
 Standards and Spec remain separate mandatory axes because primary-agent risk classification can itself be wrong. Their decision context preserves settled trade-offs without silencing evidence-based findings: a rejected branch can reopen for new evidence, contradiction, contract failure, or a previously omitted major risk. The same context makes the test decision reviewable from its actual evidence and limits.
 
-Dispatch mechanics belong to `/code-review`, while this skill requires both outcomes and supplies their common context. Phase 5 owns delivery authorization: invocation authorizes local commit and remote delivery by default after the required review and verification gates. Project rules and explicit user direction may withhold or narrow a specific step, and the skill must stop at that exact boundary. Successful automated review remains evidence rather than project-required human approval; when a project requires human review, automated review cannot satisfy that requirement.
+Dispatch mechanics belong to `yjx-code-review`, while this skill requires both outcomes and supplies their common context. Phase 5 owns delivery authorization: invocation authorizes local commit and remote delivery by default after the required review and verification gates. Project rules and explicit user direction may withhold or narrow a specific step, and the skill must stop at that exact boundary. Successful automated review remains evidence rather than project-required human approval; when a project requires human review, automated review cannot satisfy that requirement.
 
 ## 3. Maintenance Validation
 
