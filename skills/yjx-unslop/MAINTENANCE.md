@@ -69,3 +69,4 @@
 - **已吸收 U2：网页空状态区分真实成因与可用下一步。** 参考 [Impeccable clarify.md](https://github.com/pbakaus/impeccable/blob/1dee3224098ee67f3fb3f36e5369e24de62900f4/.agents/skills/impeccable/reference/clarify.md#L55-L65) 与 [n8n content-design](https://github.com/n8n-io/n8n/blob/5a8913351145b7ad43ff9c2dfe824227003f3691/.agents/skills/content-design/SKILL.md#L218-L236)，已在 [报告组织](references/reports.md) 的状态规则补充：仅在成因可判定时区分尚无记录、筛选无结果、无权限与读取失败并给出真实可用动作，不凭空白猜测或自造控件。
 - **已吸收 U3：报告链接文字脱离上下文仍可辨认去向。** 参考 [mgifford/accessibility-skills](https://github.com/mgifford/accessibility-skills/blob/4c192697c00ed36f2f08c0c91fd56af3f1aa865c/skills/content-design/SKILL.md#L58-L69)，已在 [报告组织](references/reports.md)“按需展开与线性阅读”补上该判据，避免多个无区分的“查看详情”，不扩成通用 WCAG 审计。
 - **已有覆盖与保留边界：** `plain-language-editor` 的读者后果表述、`richiehakim/deslop` 的长任务重交代指代及 ADHD 两源的行动前置均已由现有规则承接；继续拒绝固定缩减比例、一屏/五项硬上限、标点禁令、强制采访与多代理评分。
+- 2026-12-18：周期简报中过程统计占据首屏，变化与证据混排。将阅读顺序和信息层级前移到起草阶段，按复杂度检查成稿，首次或大改版式由平台流程预览。简单问答保持直接，复用模板只复查适配性和变化，不引入固定评分或逐次独立审查。
