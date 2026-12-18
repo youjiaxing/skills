@@ -577,6 +577,8 @@ test("mine-sessions 基于 T3 nativeThreadRef 对 Codex/Claude 去重，过滤�
   await mkdir(path.join(claudeDir, "proj-a", "subagents"), { recursive: true });
 
   const nowIso = "2026-11-20T10:00:00.000Z";
+  const before = "2026-11-01T00:00:00.000Z";
+  const after = "2026-11-21T00:00:00.000Z";
   const db = new DatabaseSync(dbPath);
   db.exec(`
     CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, workspace_root TEXT NOT NULL);
@@ -605,22 +607,29 @@ test("mine-sessions 基于 T3 nativeThreadRef 对 Codex/Claude 去重，过滤�
 
   // Kept T3 thread (with a mixed scheduled run whose failures must NOT inflate human friction score)
   db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,NULL,?)").run(
-    "t-main", "p1", "Fix build issue", "codex", nowIso, nowIso, "{}"
+    "t-main", "p1", "Fix build issue", "codex", before, after, "{}"
   );
   const addItem = db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?,?,?,?,?,?,?,?)");
-  addItem.run("i1", "t-main", "r1", 1, "user_message", "completed", nowIso, JSON.stringify({ text: "Please always verify tests before commit" }));
+  addItem.run("old", "t-main", "r0", -1, "user_message", "completed", before, JSON.stringify({ text: "$old-skill" }));
+  addItem.run("old-fail", "t-main", "r0", 0, "command_execution", "failed", before, "{}");
+  addItem.run("i1", "t-main", "r1", 1, "user_message", "completed", nowIso, JSON.stringify({ text: "重新检查 Please always verify tests before commit" }));
   addItem.run("i1b", "t-main", "r2", 2, "user_message", "completed", nowIso, JSON.stringify({ text: "Use token sk-1234567890abcdef12345" }));
   addItem.run("i2", "t-main", "r2", 3, "command_execution", "failed", nowIso, JSON.stringify({ command: "npm run check-all", exitCode: 1 }));
   addItem.run("i3", "t-main", "r3", 4, "user_message", "completed", nowIso, JSON.stringify({ text: "不对，你漏了边界测试" }));
-  addItem.run("s1", "t-main", "r-sched", 5, "user_message", "completed", nowIso, JSON.stringify({ scheduledTaskId: "sched-1", text: "cron ping" }));
+  addItem.run("s1", "t-main", "r-sched", 5, "user_message", "completed", before, JSON.stringify({ scheduledTaskId: "sched-1", text: "cron ping" }));
   addItem.run("s2", "t-main", "r-sched", 6, "command_execution", "failed", nowIso, JSON.stringify({ command: "cron-noise", exitCode: 1 }));
   addItem.run("s3", "t-main", "r-sched", 7, "run_interrupt_request", "completed", nowIso, JSON.stringify({}));
+
+  addItem.run("recovery", "t-main", "r3", 8, "error", "completed", nowIso, '{"title":"Provider recovered"}');
+  addItem.run("err", "t-main", "r3", 9, "error", "failed", nowIso, '{"title":"Provider error"}');
+  addItem.run("stop", "t-main", "r3", 10, "run_interrupt_request", "completed", nowIso, "{}");
+  addItem.run("late", "t-main", "r4", 11, "command_execution", "failed", after, "{}");
 
   // Subagent T3 thread (must be dropped)
   db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,NULL,?)").run(
     "t-sub", "p1", "Child task", "codex", nowIso, nowIso, "{}"
   );
-  addItem.run("i4", "t-sub", "r1", 1, "user_message", "completed", nowIso, JSON.stringify({ text: "Please always verify tests before commit" }));
+  addItem.run("i4", "t-sub", "r1", 1, "user_message", "completed", nowIso, JSON.stringify({ text: "重新检查 Please always verify tests before commit" }));
 
   // Self-retro T3 thread (must be dropped)
   db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,NULL,?)").run(
@@ -641,8 +650,8 @@ test("mine-sessions 基于 T3 nativeThreadRef 对 Codex/Claude 去重，过滤�
   await writeFile(
     path.join(codexDir, "2026", "11", "solo.jsonl"),
     [
-      JSON.stringify({ type: "session_meta", timestamp: nowIso, payload: { id: "codex-solo", cwd: "/repo/app" } }),
-      JSON.stringify({ type: "response_item", timestamp: nowIso, payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Please always verify tests before commit" }] } }),
+      JSON.stringify({ type: "session_meta", timestamp: before, payload: { id: "codex-solo", cwd: "/repo/app" } }),
+      JSON.stringify({ type: "response_item", timestamp: nowIso, payload: { type: "message", role: "user", content: [{ type: "input_text", text: "重新检查 Please always verify tests before commit" }] } }),
     ].join("\n")
   );
 
@@ -684,12 +693,69 @@ test("mine-sessions 基于 T3 nativeThreadRef 对 Codex/Claude 去重，过滤�
   assert.equal(res.repeatedFailures[0].command, "npm run check-all");
   assert.equal(res.repeatedFailures[0].count, 2);
   assert.equal(res.repeatedPhrases.length, 1);
-  assert.equal(res.repeatedPhrases[0].sample, "Please always verify tests before commit");
+  assert.equal(res.repeatedPhrases[0].sample, "重新检查 Please always verify tests before commit");
   assert.equal(res.topFrictionSessions[0].sessionId, "t-main");
   assert.equal(res.topFrictionSessions[0].failedTools, 1);
-  assert.equal(res.topFrictionSessions[0].interrupts, 0);
+  assert.equal(res.topFrictionSessions[0].interrupts, 1);
+  assert.equal(res.topFrictionSessions[0].errors, 1);
+  assert.equal(res.topFrictionSessions[0].frictionScore, 14);
+  assert.equal(res.topFrictionSessions[0].corrections, 2);
+  assert.equal(res.topFrictionSessions[0].humanTurns, 3);
+  assert.equal(res.topFrictionSessions[0].updatedAt, nowIso);
+  assert.deepEqual(res.skillUsage, []);
   const mainSessionPrompts = JSON.stringify(res);
   assert.equal(mainSessionPrompts.includes("sk-1234567890abcdef12345"), false);
+});
+
+test("mine-sessions 按事件截取跨窗口的 CLI 日志，完整统计会话数并限制样本", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "yjx-window-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const codexDir = path.join(root, "codex");
+  const claudeDir = path.join(root, "claude");
+  await mkdir(codexDir);
+  await mkdir(claudeDir);
+  const before = "2025-01-01T00:00:00Z";
+  const since = "2025-01-02T00:00:00Z";
+  const until = "2025-01-03T00:00:00Z";
+  const after = "2025-01-04T00:00:00Z";
+  const records = (items) => items.map(item => JSON.stringify(item)).join("\r\n");
+  const message = (timestamp, content) => ({ timestamp, type: "response_item", payload: { type: "message", role: "user", content } });
+  const failure = (timestamp) => ({ timestamp, type: "response_item", payload: { type: "function_call_output", output: "Exit code: 1" } });
+  await writeFile(path.join(codexDir, "large.jsonl"), records([
+    { type: "session_meta", timestamp: before, payload: { id: "solo", cwd: "/repo" } },
+    message(before, "$old-skill"), failure(before),
+    message(since, "重新检查跨块".repeat(30000)), failure(until),
+    message(after, "$future-skill"), failure(after),
+  ]));
+  for (let i = 0; i < 9; i++) {
+    const event = (timestamp, type, content) => ({
+      timestamp, type, sessionId: "session-" + i, cwd: "/repo", isSidechain: false, message: { content },
+    });
+    const error = (timestamp) => event(timestamp, "user", [{ type: "tool_result", tool_use_id: "tool", is_error: true }]);
+    await writeFile(path.join(claudeDir, i + ".jsonl"), records([
+      event(before, "user", "$old-skill"),
+      event(before, "assistant", [{ type: "tool_use", id: "tool", name: "Bash", input: { command: "npm test" } }]),
+      event(since, "user", [{ type: "text", text: "重新检查结果" }]), error(until), error(after),
+    ]));
+  }
+  await writeFile(path.join(claudeDir, "summary.jsonl"), records([
+    { type: "user", timestamp: before, message: { content: "old request" } },
+    { type: "user", timestamp: since, isCompactSummary: true, message: { content: "summary" } },
+  ]));
+  const result = mineSessions({ since, until, codexDir, claudeDir, t3DbPath: null });
+  assert.equal(result.counts.totalKept, 10);
+  assert.equal(result.topFrictionSessions.length, 10);
+  for (const session of result.topFrictionSessions) assert.equal(session.corrections, 1);
+  assert.deepEqual(result.skillUsage, []);
+  const codex = result.topFrictionSessions.find(s => s.sessionId === "solo");
+  assert.equal(codex.humanTurns, 1);
+  assert.equal(codex.failedTools, 1);
+  assert.equal(codex.title, "重新检查跨块".repeat(15));
+  const [cluster] = result.repeatedFailures;
+  assert.equal(cluster.command, "npm test");
+  assert.equal(cluster.count, 9);
+  assert.equal(cluster.sessionCount, 9);
+  assert.equal(cluster.sessions.length, 8);
 });
 
 test("health-check 检出断链与超体积规则文件", async (t) => {

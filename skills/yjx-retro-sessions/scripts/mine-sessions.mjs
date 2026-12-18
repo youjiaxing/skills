@@ -9,6 +9,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
@@ -153,6 +154,52 @@ function walkJsonlFiles(rootDir) {
   return results;
 }
 
+// Keep the synchronous API and close the file even on an early T3 deduplication return.
+function* readJsonl(filePath) {
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  const decoder = new StringDecoder("utf8");
+  const fd = fs.openSync(filePath, "r");
+  let pending = "";
+  try {
+    for (;;) {
+      const n = fs.readSync(fd, buffer, 0, buffer.length, null);
+      if (!n) break;
+      const lines = decoder.write(buffer.subarray(0, n)).split("\n");
+      lines[0] = pending + lines[0];
+      pending = lines.pop();
+      for (const line of lines) {
+        const record = safeJson(line);
+        if (record) yield record;
+      }
+    }
+    const last = safeJson(pending + decoder.end());
+    if (last) yield last;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// Remember only whether there was a prior prompt, never its out-of-window text.
+function promptHistory() {
+  let hasPriorPrompt = false;
+  const userPrompts = [];
+  let corrections = 0;
+  return {
+    userPrompts,
+    get corrections() { return corrections; },
+    add(text, active) {
+      if (!active && hasPriorPrompt) return;
+      const clean = oneLine(stripSystemWrappers(text), 200);
+      if (!clean) return;
+      if (active) {
+        userPrompts.push(clean);
+        if (hasPriorPrompt && isCorrectionPrompt(clean)) corrections++;
+      }
+      hasPriorPrompt = true;
+    },
+  };
+}
+
 function extractNativeIdFromProviderThread(providerThreadId, payload) {
   const ids = [];
   if (payload?.nativeThreadRef?.nativeId) {
@@ -227,14 +274,14 @@ export function scanT3Database(dbPath, { sinceMs, untilMs, filterCwdKey }) {
       }
       const updatedMs = Date.parse(th.updated_at || th.created_at || "");
       if (Number.isFinite(sinceMs) && Number.isFinite(updatedMs) && updatedMs < sinceMs) continue;
-      if (Number.isFinite(untilMs) && Number.isFinite(updatedMs) && updatedMs > untilMs) continue;
+      if (Date.parse(th.created_at) > untilMs) continue;
 
       const tPayload = safeJson(th.payload_json, {});
       const cwd = tPayload.worktreePath || projectRootById.get(th.project_id) || null;
       if (!pathMatchesCwd(cwd, filterCwdKey)) continue;
 
       const items = itemsStmt.all(th.thread_id);
-      const summary = summarizeT3Thread(th, cwd, items);
+      const summary = summarizeT3Thread(th, cwd, items, sinceMs, untilMs);
       if (!summary) {
         droppedNoise++;
         continue;
@@ -247,17 +294,19 @@ export function scanT3Database(dbPath, { sinceMs, untilMs, filterCwdKey }) {
   return { t3NativeIds, sessions, droppedNoise, available: true };
 }
 
-function summarizeT3Thread(th, cwd, items) {
-  const userPrompts = [];
+function summarizeT3Thread(th, cwd, items, sinceMs, untilMs) {
+  const history = promptHistory();
+  const { userPrompts } = history;
   const skillsSet = new Set();
   const failedCmds = [];
   const scheduledRunIds = new Set();
-  let corrections = 0;
   let interrupts = 0;
+  let errors = 0;
+  let lastTsMs = -Infinity;
   let failedTools = 0;
   let totalTools = 0;
-  let scheduledOnly = true;
 
+  // A scheduled run can start before the window and finish inside it.
   for (const item of items) {
     if (item.type !== "user_message") continue;
     const p = safeJson(item.payload_json, {});
@@ -267,19 +316,19 @@ function summarizeT3Thread(th, cwd, items) {
 
   for (const item of items) {
     if (item.run_id && scheduledRunIds.has(item.run_id)) continue;
+    const ms = Date.parse(item.updated_at);
+    if (!Number.isFinite(ms) || ms > untilMs) continue;
+    const active = ms >= sinceMs;
+    if (active) lastTsMs = Math.max(lastTsMs, ms);
+    if (!active && item.type !== "user_message") continue;
     const p = safeJson(item.payload_json, {});
     if (item.type === "user_message") {
       if (p.scheduledTaskId || String(item.turn_item_id || "").includes("scheduled")) {
         continue;
       }
-      scheduledOnly = false;
       const text = typeof p.text === "string" ? p.text : "";
-      for (const s of extractSkillTagsAndTokens(text)) skillsSet.add(s);
-      const clean = oneLine(stripSystemWrappers(text), 200);
-      if (clean) {
-        userPrompts.push(clean);
-        if (userPrompts.length > 1 && isCorrectionPrompt(clean)) corrections++;
-      }
+      if (active) for (const s of extractSkillTagsAndTokens(text)) skillsSet.add(s);
+      history.add(text, active);
     } else if (item.type === "command_execution" || item.type === "dynamic_tool") {
       if (String(item.turn_item_id || "").includes("workspace-preparation")) continue;
       totalTools++;
@@ -293,28 +342,32 @@ function summarizeT3Thread(th, cwd, items) {
         const head = normalizeCmdHead(extractCommandString(p));
         if (head) failedCmds.push(head);
       }
-    } else if (item.type === "run_interrupt_request" || item.type === "error") {
+    } else if (item.type === "run_interrupt_request") {
       interrupts++;
+    } else if (item.type === "error" && p.title !== "Provider recovered") {
+      errors++;
     }
   }
 
-  if (scheduledOnly || userPrompts.length === 0) return null;
+  if (userPrompts.length === 0) return null;
+  const { corrections } = history;
   const skillsUsed = [...skillsSet];
   if (isPureRetroSession(userPrompts, skillsUsed)) return null;
 
-  const frictionScore = interrupts * 3 + failedTools * 2 + corrections * 3;
+  const frictionScore = (interrupts + errors) * 3 + failedTools * 2 + corrections * 3;
   return {
     source: "t3",
     sessionId: th.thread_id,
     title: oneLine(th.title || userPrompts[0] || th.thread_id, 90),
     cwd,
     provider: th.default_provider || "t3",
-    updatedAt: th.updated_at || th.created_at,
+    updatedAt: new Date(lastTsMs).toISOString(),
     humanTurns: userPrompts.length,
     totalTools,
     failedTools,
     corrections,
     interrupts,
+    errors,
     frictionScore,
     skillsUsed,
     failedCmds,
@@ -331,24 +384,16 @@ function parseCodexSessionFile(filePath, { sinceMs, untilMs, filterCwdKey, t3Nat
   }
   if (Number.isFinite(sinceMs) && stat.mtimeMs < sinceMs) return { status: "skip" };
 
-  const lines = fs.readFileSync(filePath, "utf8").split(/\r?\n/);
   let meta = null;
-  const userPrompts = [];
+  const history = promptHistory();
+  const { userPrompts } = history;
   const skillsSet = new Set();
   const failedCmds = [];
   let totalTools = 0;
   let failedTools = 0;
-  let corrections = 0;
-  let lastTsMs = stat.mtimeMs;
+  let lastTsMs = -Infinity;
 
-  for (const line of lines) {
-    if (!line.trim()) continue;
-    const obj = safeJson(line);
-    if (!obj) continue;
-    if (obj.timestamp) {
-      const ms = Date.parse(obj.timestamp);
-      if (Number.isFinite(ms)) lastTsMs = ms;
-    }
+  for (const obj of readJsonl(filePath)) {
     if (obj.type === "session_meta" && obj.payload) {
       meta = obj.payload;
       if (meta.id && t3NativeIds.has(String(meta.id))) {
@@ -360,23 +405,25 @@ function parseCodexSessionFile(filePath, { sinceMs, untilMs, filterCwdKey, t3Nat
       if (!pathMatchesCwd(meta.cwd, filterCwdKey)) {
         return { status: "skip" };
       }
-    } else if (obj.type === "response_item" && obj.payload?.type === "message" && obj.payload.role === "user") {
+      continue;
+    }
+    const ms = Date.parse(obj.timestamp);
+    if (!Number.isFinite(ms) || ms > untilMs) continue;
+    const active = ms >= sinceMs;
+    if (active) lastTsMs = Math.max(lastTsMs, ms);
+    if (obj.type === "response_item" && obj.payload?.type === "message" && obj.payload.role === "user") {
       const content = obj.payload.content;
       const text = Array.isArray(content)
         ? content.map((c) => c?.text || "").join("\n")
         : String(content || "");
-      for (const s of extractSkillTagsAndTokens(text)) skillsSet.add(s);
+      if (active) for (const s of extractSkillTagsAndTokens(text)) skillsSet.add(s);
       if (text.includes("<skill>") && !stripSystemWrappers(text).replace(/<skill>[\s\S]*?<\/skill>/gi, "").trim()) {
         continue;
       }
-      const clean = oneLine(stripSystemWrappers(text), 200);
-      if (clean) {
-        userPrompts.push(clean);
-        if (userPrompts.length > 1 && isCorrectionPrompt(clean)) corrections++;
-      }
-    } else if (obj.type === "response_item" && obj.payload?.type === "function_call") {
+      history.add(text, active);
+    } else if (active && obj.type === "response_item" && obj.payload?.type === "function_call") {
       totalTools++;
-    } else if (obj.type === "response_item" && obj.payload?.type === "function_call_output") {
+    } else if (active && obj.type === "response_item" && obj.payload?.type === "function_call_output") {
       const out = String(obj.payload.output || "");
       if (/Exit code:\s*[1-9]\d*|Process exited with code [1-9]\d*/i.test(out)) {
         failedTools++;
@@ -384,11 +431,11 @@ function parseCodexSessionFile(filePath, { sinceMs, untilMs, filterCwdKey, t3Nat
     }
   }
 
-  if (Number.isFinite(sinceMs) && lastTsMs < sinceMs) return { status: "skip" };
-  if (Number.isFinite(untilMs) && lastTsMs > untilMs) return { status: "skip" };
+  if (!Number.isFinite(lastTsMs)) return { status: "skip" };
   if (!meta?.id || userPrompts.length === 0) return { status: "noise" };
   if (t3NativeIds.has(String(meta.id))) return { status: "deduped_t3" };
 
+  const { corrections } = history;
   const skillsUsed = [...skillsSet];
   if (isPureRetroSession(userPrompts, skillsUsed)) return { status: "noise" };
 
@@ -424,61 +471,50 @@ function parseClaudeSessionFile(filePath, { sinceMs, untilMs, filterCwdKey, t3Na
   }
   if (Number.isFinite(sinceMs) && stat.mtimeMs < sinceMs) return { status: "skip" };
 
-  const lines = fs.readFileSync(filePath, "utf8").split(/\r?\n/);
   let sessionId = path.basename(filePath, ".jsonl");
   let cwd = null;
   let hasMainRecord = false;
-  let lastTsMs = stat.mtimeMs;
-  const userPrompts = [];
+  let lastTsMs = -Infinity;
+  const history = promptHistory();
+  const { userPrompts } = history;
   const skillsSet = new Set();
   const failedCmds = [];
   const toolCmdById = new Map();
   let totalTools = 0;
   let failedTools = 0;
-  let corrections = 0;
 
-  for (const line of lines) {
-    if (!line.trim()) continue;
-    const obj = safeJson(line);
-    if (!obj) continue;
+  for (const obj of readJsonl(filePath)) {
     if (obj.sessionId) sessionId = String(obj.sessionId);
     if (t3NativeIds.has(sessionId)) return { status: "deduped_t3" };
     if (obj.cwd && !cwd) cwd = obj.cwd;
     if (obj.isSidechain === false) hasMainRecord = true;
-    if (obj.timestamp) {
-      const ms = Date.parse(obj.timestamp);
-      if (Number.isFinite(ms)) lastTsMs = ms;
-    }
 
+    // Keep command identity across the lower bound. Attribute failure to the result time.
+    const ms = Date.parse(obj.timestamp);
+    if (!Number.isFinite(ms) || ms > untilMs) continue;
+    const active = ms >= sinceMs;
+    if (active) lastTsMs = Math.max(lastTsMs, ms);
     if (obj.type === "user" && !obj.isSidechain && obj.message) {
       const content = obj.message.content;
-      if (typeof content === "string") {
-        for (const s of extractSkillTagsAndTokens(content)) skillsSet.add(s);
-        const clean = oneLine(stripSystemWrappers(content), 200);
-        if (clean) {
-          userPrompts.push(clean);
-          if (userPrompts.length > 1 && isCorrectionPrompt(clean)) corrections++;
-        }
+      if (typeof content === "string" && !obj.isCompactSummary) {
+        if (active) for (const s of extractSkillTagsAndTokens(content)) skillsSet.add(s);
+        history.add(content, active);
       } else if (Array.isArray(content)) {
         for (const block of content) {
-          if (block?.type === "tool_result" && block.is_error) {
+          if (active && block?.type === "tool_result" && block.is_error) {
             failedTools++;
             const head = toolCmdById.get(block.tool_use_id);
             if (head) failedCmds.push(head);
-          } else if (block?.type === "text" && block.text) {
-            const clean = oneLine(stripSystemWrappers(block.text), 200);
-            if (clean) {
-              userPrompts.push(clean);
-              if (userPrompts.length > 1 && isCorrectionPrompt(clean)) corrections++;
-            }
+          } else if (!obj.isCompactSummary && block?.type === "text" && block.text) {
+            history.add(block.text, active);
           }
         }
       }
     } else if (obj.type === "assistant" && !obj.isSidechain && Array.isArray(obj.message?.content)) {
       for (const block of obj.message.content) {
         if (block?.type === "tool_use") {
-          totalTools++;
-          if (block.name === "Skill" && block.input?.skill) {
+          if (active) totalTools++;
+          if (active && block.name === "Skill" && block.input?.skill) {
             skillsSet.add(String(block.input.skill));
           }
           if (block.id && block.name === "Bash" && block.input?.command) {
@@ -494,11 +530,11 @@ function parseClaudeSessionFile(filePath, { sinceMs, untilMs, filterCwdKey, t3Na
 
   if (!hasMainRecord && userPrompts.length === 0) return { status: "noise" };
   if (!pathMatchesCwd(cwd, filterCwdKey)) return { status: "skip" };
-  if (Number.isFinite(sinceMs) && lastTsMs < sinceMs) return { status: "skip" };
-  if (Number.isFinite(untilMs) && lastTsMs > untilMs) return { status: "skip" };
+  if (!Number.isFinite(lastTsMs)) return { status: "skip" };
   if (t3NativeIds.has(sessionId)) return { status: "deduped_t3" };
   if (userPrompts.length === 0) return { status: "noise" };
 
+  const { corrections } = history;
   const skillsUsed = [...skillsSet];
   if (isPureRetroSession(userPrompts, skillsUsed)) return { status: "noise" };
 
@@ -618,7 +654,7 @@ export function mineSessions({
     .filter((v) => v.count >= 2)
     .sort((a, b) => b.count - a.count)
     .slice(0, 15)
-    .map((v) => ({ command: v.command, count: v.count, sessions: [...v.sessions].slice(0, 8) }));
+    .map((v) => ({ command: v.command, count: v.count, sessionCount: v.sessions.size, sessions: [...v.sessions].slice(0, 8) }));
 
   const topFrictionSessions = [...allSessions]
     .filter((s) => s.frictionScore > 0 || s.humanTurns >= 4)
@@ -636,6 +672,7 @@ export function mineSessions({
       failedTools: s.failedTools,
       corrections: s.corrections,
       interrupts: s.interrupts,
+      errors: s.errors ?? 0,
       skillsUsed: s.skillsUsed,
     }));
 
@@ -682,12 +719,12 @@ function formatMarkdown(res) {
   ];
   for (const s of res.topFrictionSessions) {
     lines.push(
-      `- [${s.source}] \`${s.sessionId}\` (score=${s.frictionScore}, turns=${s.humanTurns}, fails=${s.failedTools}, corr=${s.corrections}, int=${s.interrupts}) — ${s.title}${s.cwd ? ` (\`${s.cwd}\`)` : ""}`
+      `- [${s.source}] \`${s.sessionId}\` (score=${s.frictionScore}, turns=${s.humanTurns}, fails=${s.failedTools}, corr=${s.corrections}, int=${s.interrupts}, errors=${s.errors}) — ${s.title}${s.cwd ? ` (\`${s.cwd}\`)` : ""}`
     );
   }
   lines.push("", `## Repeated Command Failures (${res.repeatedFailures.length})`);
   for (const f of res.repeatedFailures) {
-    lines.push(`- \`${f.command}\`: ${f.count} hits across ${f.sessions.length} session(s)`);
+    lines.push(`- \`${f.command}\`: ${f.count} hits across ${f.sessionCount} session(s)`);
   }
   lines.push("", `## Repeated Human Phrases (${res.repeatedPhrases.length})`);
   for (const p of res.repeatedPhrases) {
