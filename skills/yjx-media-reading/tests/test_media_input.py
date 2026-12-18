@@ -6,10 +6,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from PIL import Image
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+import media_input
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs FFmpeg")
@@ -69,3 +72,58 @@ class MediaInputs(unittest.TestCase):
         self.src = self.root / "list.ffconcat"
         self.src.write_text("ffconcat version 1.0\nfile 'speech and video.mp4'\n")
         self.assertNotIn("input", self.prepare(ok=False))
+
+    def test_portrait_video_scales_within_720x1280(self):
+        # Raw 1080x1920 portrait video should scale to 720x1280, not 404x720.
+        portrait = self.root / "portrait.mp4"
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1080x1920:rate=5",
+             "-t", "1", "-c:v", "libx264", "-crf", "10", str(portrait)],
+            check=True,
+        )
+        self.src = portrait
+        result = self.prepare()
+        self.assertEqual(result["decision"], "prepared")
+        self.assertEqual((result["video"]["width"], result["video"]["height"]), (720, 1280))
+        self.assertEqual(result["video"]["validation"], "full")
+
+        # Landscape storage with 90-degree rotation metadata is visually portrait and scales to 720x1280.
+        raw_land = self.root / "raw_landscape.mp4"
+        rotated = self.root / "rotated_portrait.mp4"
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1920x1080:rate=5",
+             "-t", "1", "-c:v", "libx264", "-crf", "10", str(raw_land)],
+            check=True,
+        )
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-display_rotation", "90", "-i", str(raw_land),
+             "-c", "copy", str(rotated)],
+            check=True,
+        )
+        self.src = rotated
+        rot_result = self.prepare()
+        self.assertEqual(rot_result["decision"], "prepared")
+        self.assertEqual((rot_result["video"]["width"], rot_result["video"]["height"]), (720, 1280))
+
+    def test_long_video_uses_sampled_validation(self):
+        long_vid = self.root / "long.mp4"
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=5",
+             "-t", "62", "-c:v", "libx264", "-crf", "10", str(long_vid)],
+            check=True,
+        )
+        self.src = long_vid
+        result = self.prepare()
+        self.assertEqual(result["decision"], "prepared")
+        self.assertEqual(result["video"]["validation"], "sampled")
+        self.assertEqual(len(result["video"]["sampled_windows_sec"]), 3)
+        self.assertAlmostEqual(result["video"]["end_sec"], 62.0, delta=0.2)
+
+    def test_run_allows_nonfatal_stderr_when_returncode_zero(self):
+        ok_proc = subprocess.CompletedProcess(["ffprobe"], 0, stdout=b"ok", stderr=b"nonfatal notice")
+        with patch.object(media_input.subprocess, "run", return_value=ok_proc):
+            self.assertEqual(media_input.run(["ffprobe"]), b"ok")
+        fail_proc = subprocess.CompletedProcess(["ffprobe"], 1, stdout=b"", stderr=b"fatal")
+        with patch.object(media_input.subprocess, "run", return_value=fail_proc):
+            with self.assertRaises(ValueError):
+                media_input.run(["ffprobe"])

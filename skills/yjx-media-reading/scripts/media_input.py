@@ -7,6 +7,10 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+FULL_VALIDATE_MAX_SEC = 60.0
+SAMPLE_WINDOW_SEC = 2.0
+ANIMATED_CODECS = {"gif", "apng", "webp"}
+
 
 def identity(path):
     h = hashlib.sha256()
@@ -24,7 +28,7 @@ LOCAL = ["-protocol_whitelist", "file", "-format_whitelist",
 def run(command):
     result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, check=False)
-    if result.returncode or result.stderr:
+    if result.returncode != 0:
         raise ValueError(f"{command[0]} failed to decode or process local media")
     return result.stdout
 
@@ -36,13 +40,30 @@ def probe(path, *options):
 
 def streams(path):
     info = probe(path, "-show_entries",
-                 "stream=index,codec_type,codec_name,start_time,duration,sample_rate,channels,"
+                 "stream=index,codec_type,codec_name,start_time,duration,nb_frames,sample_rate,channels,"
                  "width,height,pix_fmt,color_transfer:stream_disposition=attached_pic:"
                  "stream_side_data=rotation:format=duration,start_time")
     video = [s for s in info["streams"] if s["codec_type"] == "video"
              and not s["disposition"]["attached_pic"]]
     audio = [s for s in info["streams"] if s["codec_type"] == "audio"]
     return info["format"], video, audio
+
+
+def display_dimensions(stream):
+    width, height = int(stream["width"]), int(stream["height"])
+    rotation = 0
+    for side_data in stream.get("side_data_list", []):
+        if "rotation" in side_data:
+            rotation = abs(int(round(float(side_data["rotation"])))) % 360
+            break
+    if rotation in (90, 270):
+        return height, width
+    return width, height
+
+
+def target_box(stream):
+    disp_w, disp_h = display_dimensions(stream)
+    return (720, 1280) if disp_h > disp_w else (1280, 720)
 
 
 def timeline(path, stream, interval=None):
@@ -85,7 +106,47 @@ def validate_video(path, wanted, stream, origin):
         if abs(t - origin - u) > .001 or abs(dur - span) > .001:
             raise ValueError("frame timing changed")
     return dict(frames=len(actual), width=stream["width"], height=stream["height"],
-                first_sec=actual[0][0], end_sec=sum(actual[-1]))
+                first_sec=actual[0][0], end_sec=sum(actual[-1]), validation="full")
+
+
+def validate_video_sampled(src, dst, src_stream, dst_stream, origin, stop):
+    src_dur = stop - origin
+    dst_dur = float(dst_stream.get("duration", 0))
+    if dst_dur <= 0 or abs(dst_dur - src_dur) > 0.1:
+        raise ValueError("video duration changed")
+    # Verify full stream decodes without errors.
+    run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", *LOCAL, "-i", str(dst),
+         "-map", "0:v:0", "-f", "null", "-"])
+    span = min(SAMPLE_WINDOW_SEC, src_dur / 3.0)
+    mid_lo = max(0.0, (src_dur - span) / 2.0)
+    end_lo = max(0.0, src_dur - span)
+    windows = [(0.0, span), (mid_lo, mid_lo + span), (end_lo, src_dur)]
+    checked = []
+    for w_lo, w_hi in windows:
+        src_frames = timeline(src, src_stream, (origin + w_lo, origin + w_hi))
+        wanted = [(t - origin, d) for t, d in src_frames if origin + w_lo <= t < origin + w_hi]
+        if not wanted:
+            raise ValueError("sampled source window empty")
+        first_t, last_t = wanted[0][0], wanted[-1][0]
+        dst_frames = timeline(dst, dst_stream, (max(0.0, first_t - 0.05), last_t + 0.05))
+        actual = [(u, d) for u, d in dst_frames if first_t - 0.002 <= u <= last_t + 0.002]
+        if len(wanted) != len(actual):
+            raise ValueError("sampled frame count changed")
+        for (t_rel, dur), (u, frame_dur) in zip(wanted, actual):
+            if abs(t_rel - u) > .001 or abs(dur - frame_dur) > .001:
+                raise ValueError("sampled frame timing changed")
+        checked.append([round(w_lo, 3), round(w_hi, 3)])
+    nb_frames = int(dst_stream["nb_frames"]) if dst_stream.get("nb_frames", "").isdigit() else None
+    result = dict(
+        frames=nb_frames,
+        width=dst_stream["width"],
+        height=dst_stream["height"],
+        first_sec=float(dst_stream.get("start_time", 0)),
+        end_sec=float(dst_stream.get("start_time", 0)) + dst_dur,
+        validation="sampled",
+        sampled_windows_sec=checked,
+    )
+    return result
 
 
 def validate_audio(src, dst, audio, encoded, origin, stop):
@@ -117,23 +178,34 @@ def convert(kind, path, dst, args):
         origin, stop = start + lo, start + hi
     opts = []
     wanted = []
+    use_full_validation = True
+    src_video = None
     if kind == "video":
         if len(videos) != 1:
             raise ValueError("need exactly one moving video stream")
         v = videos[0]
+        src_video = v
         if v.get("color_transfer") in ("smpte2084", "arib-std-b67"):
             raise ValueError("HDR requires original")
-        frames = timeline(path, v, (origin, stop) if clip else None)
-        wanted = [(t, d) for t, d in frames if not clip or (t < stop and t+d > origin)]
-        if not wanted or (clip and (wanted[0][0] > origin + .001 or sum(wanted[-1]) < stop - .001)):
-            raise ValueError("cannot verify full clip coverage")
-        if clip:
-            origin, stop = wanted[0][0], sum(wanted[-1])
+        is_animated = (
+            v.get("codec_name") in ANIMATED_CODECS
+            or path.suffix.lower() in (".gif", ".apng")
+        )
+        duration = stop - origin
+        use_full_validation = bool(clip) or is_animated or not math.isfinite(duration) or duration <= FULL_VALIDATE_MAX_SEC
+        if use_full_validation:
+            frames = timeline(path, v, (origin, stop) if clip else None)
+            wanted = [(t, d) for t, d in frames if not clip or (t < stop and t+d > origin)]
+            if not wanted or (clip and (wanted[0][0] > origin + .001 or sum(wanted[-1]) < stop - .001)):
+                raise ValueError("cannot verify full clip coverage")
+            if clip:
+                origin, stop = wanted[0][0], sum(wanted[-1])
         opts += ["-map", f"0:{v['index']}", "-c:v", "libx264", "-preset", "fast",
                  "-crf", "18" if args.native else "26", "-pix_fmt", "yuv420p",
                  "-fps_mode", "passthrough", "-enc_time_base:v", "1:1000000", "-bf", "0"]
         if not args.native:
-            opts += ["-vf", "scale=w='min(1280,iw)':h='min(720,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"]
+            max_w, max_h = target_box(v)
+            opts += ["-vf", f"scale=w='min({max_w},iw)':h='min({max_h},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"]
     elif not audio:
         raise ValueError("no audio stream")
     if audio:
@@ -144,9 +216,14 @@ def convert(kind, path, dst, args):
     run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", *LOCAL, *seek, "-i", str(path),
          *length, *opts, "-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+faststart", str(dst)])
     _, encoded, tracks = streams(dst)
-    video = validate_video(dst, wanted, encoded[0], origin) if wanted else None
-    if args.native and sorted((video["width"], video["height"])) != sorted((v["width"], v["height"])):
-        raise ValueError("native dimensions changed")
+    video = None
+    if kind == "video":
+        if use_full_validation:
+            video = validate_video(dst, wanted, encoded[0], origin)
+        else:
+            video = validate_video_sampled(path, dst, src_video, encoded[0], origin, stop)
+        if args.native and sorted((video["width"], video["height"])) != sorted((src_video["width"], src_video["height"])):
+            raise ValueError("native dimensions changed")
     sound = validate_audio(path, dst, audio, tracks, origin, stop)
     if sound:
         run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", *LOCAL, "-i", str(dst),
@@ -163,7 +240,7 @@ def prepare(kind, args):
         return dict(source=source, input=source, decision="original", verified=False, reason="requested")
     root = args.output_dir.resolve()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    settings = dict(version=1, kind=kind, clip=args.clip, native=args.native)
+    settings = dict(version=2, kind=kind, clip=args.clip, native=args.native)
     key = hashlib.sha256(json.dumps([source, settings], sort_keys=True).encode()).hexdigest()
     folder = root / key
     name = "input.mp4" if kind == "video" else "input.m4a"

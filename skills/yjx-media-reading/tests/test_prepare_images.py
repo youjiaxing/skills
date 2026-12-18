@@ -82,11 +82,6 @@ class PreparationTests(unittest.TestCase):
         Image.new("RGB", (20, 20), "red").save(animated, save_all=True,
             append_images=[Image.new("RGB", (20, 20), "blue")], duration=100)
         cases.append((animated, "animated_or_multiframe"))
-        rotated = self.root / "rotated.jpg"
-        exif = Image.Exif()
-        exif[274] = 6
-        Image.new("RGB", (20, 30)).save(rotated, exif=exif)
-        cases.append((rotated, "exif_orientation"))
         gamma = self.root / "gamma.png"
         chunks = PngImagePlugin.PngInfo()
         chunks.add(b"gAMA", (100000).to_bytes(4, "big"))
@@ -221,6 +216,165 @@ class PreparationTests(unittest.TestCase):
         self.assertEqual(result["reason"], "output_conflict")
         self.assertEqual(result["tiles"], [])
         self.assertEqual(conflict_tile.read_bytes(), b"existing tile from another run")
+
+    def test_exif_rotated_image_is_transposed_and_source_preserved(self):
+        rotated = self.root / "rotated.jpg"
+        exif = Image.Exif()
+        exif[274] = 6
+        Image.new("RGB", (40, 20), "#dbe9f8").save(rotated, exif=exif)
+        before = rotated.read_bytes()
+
+        # Without encoder, non-original rotated image falls back to a transposed PNG copy.
+        fallback = PREPARE.prepare(rotated, self.output, cwebp="missing-encoder")
+        self.assertEqual(rotated.read_bytes(), before)
+        self.assertEqual(fallback["decision"], "transposed")
+        self.assertEqual(fallback["reason"], "exif_transposed")
+        self.assertTrue(fallback["input"]["transposed"])
+        self.assertEqual((fallback["input"]["width"], fallback["input"]["height"]), (20, 40))
+        with Image.open(fallback["input"]["path"]) as decoded:
+            self.assertEqual(decoded.size, (20, 40))
+            self.assertEqual(decoded.getexif().get(274, 1), 1)
+
+        # --original keeps rotated source untouched.
+        orig = PREPARE.prepare(rotated, self.output, original=True)
+        self.assertEqual(orig["decision"], "original")
+        self.assertEqual(orig["reason"], "original_requested")
+        self.assertEqual(Path(orig["input"]["path"]), rotated.resolve())
+
+        if shutil.which("cwebp"):
+            webp_res = PREPARE.prepare(rotated, self.root / "webp-out")
+            self.assertEqual(rotated.read_bytes(), before)
+            self.assertEqual(webp_res["decision"], "compressed")
+            self.assertEqual(webp_res["reason"], "transposed_and_compressed_webp")
+            self.assertTrue(webp_res["input"]["transposed"])
+            self.assertEqual((webp_res["input"]["width"], webp_res["input"]["height"]), (20, 40))
+
+    @unittest.skipUnless(shutil.which("cwebp"), "cwebp is required")
+    def test_long_image_tiles_compress_to_webp_without_redundant_full_webp(self):
+        # Build a realistic textured long image with a whitespace band where WebP is much smaller than PNG.
+        tall = self.root / "long_compress.png"
+        canvas = Image.effect_noise((400, 3600), 40).convert("RGB")
+        ImageDraw.Draw(canvas).rectangle((0, 1740, 400, 1780), fill="#ffffff")
+        canvas.save(tall)
+
+        result = PREPARE.prepare(tall, self.output)
+        self.assertEqual(result["reason"], "tiled_source")
+        self.assertEqual(Path(result["input"]["path"]), tall.resolve())
+        self.assertEqual(
+            sorted(p.resolve() for p in self.output.glob("*.q95.webp")),
+            sorted(Path(t["path"]).resolve() for t in result["tiles"]),
+        )
+        self.assertEqual(len(result["tiles"]), 2)
+        for tile in result["tiles"]:
+            self.assertEqual(tile["format"], "WEBP")
+            self.assertTrue(Path(tile["path"]).is_file())
+
+        # Rotated horizontal storage (3600x400 + orientation=6) is visually 400x3600 and tiles after transpose.
+        rot_tall = self.root / "rot_long.jpg"
+        exif = Image.Exif()
+        exif[274] = 6
+        Image.new("RGB", (3600, 400), "#dbe9f8").save(rot_tall, exif=exif)
+        rot_res = PREPARE.prepare(rot_tall, self.root / "rot-tiles")
+        self.assertEqual(rot_res["reason"], "tiled_source")
+        self.assertGreaterEqual(len(rot_res["tiles"]), 2)
+        self.assertTrue(all(t.get("transposed") for t in rot_res["tiles"]))
+        self.assertTrue(all(t["width"] == 400 for t in rot_res["tiles"]))
+
+    def test_contact_sheet_pagination_skips_long_and_animated_and_preserves_mapping(self):
+        paths = []
+        for idx in range(10):
+            p = self.root / f"shot-{idx:02d}.png"
+            Image.new("RGB", (600, 400), (idx * 20, 120, 200)).save(p)
+            paths.append(p)
+        alpha = self.root / "alpha.png"
+        Image.new("RGBA", (300, 200), (20, 100, 220, 128)).save(alpha)
+        paths.append(alpha)
+        tall = self.root / "tall.png"
+        Image.new("RGB", (400, 3200), "#ffffff").save(tall)
+        paths.append(tall)
+        animated = self.root / "anim.png"
+        Image.new("RGB", (40, 40), "red").save(
+            animated, save_all=True, append_images=[Image.new("RGB", (40, 40), "blue")], duration=100
+        )
+        paths.append(animated)
+
+        run = subprocess.run(
+            [
+                sys.executable, "-B", str(SCRIPT),
+                "--output-dir", str(self.output),
+                "--sheet", "contact",
+                "--max-per-sheet", "9",
+                "--", *(str(p) for p in paths),
+            ],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        manifest = json.loads(run.stdout)
+        self.assertEqual(manifest["mode"], "contact")
+        self.assertEqual(len(manifest["sheets"]), 2)
+        self.assertEqual(manifest["sheets"][0]["grid"], [3, 3])
+        self.assertEqual(len(manifest["sheets"][0]["cells"]), 9)
+        self.assertEqual(manifest["sheets"][1]["grid"], [2, 1])
+        self.assertEqual(len(manifest["sheets"][1]["cells"]), 2)
+        self.assertTrue(manifest["sheets"][1]["alpha_flattened"])
+        self.assertTrue(manifest["sheets"][1]["cells"][1]["alpha_flattened"])
+
+        # Skipped ultra-long and animated sources are explicitly recorded.
+        by_name = {Path(item["source"]["path"]).name: item for item in manifest["images"]}
+        self.assertEqual(by_name["tall.png"]["decision"], "skipped")
+        self.assertEqual(by_name["tall.png"]["reason"], "ultra_long_image")
+        self.assertEqual(by_name["anim.png"]["decision"], "skipped")
+        self.assertEqual(by_name["anim.png"]["reason"], "animated_or_multiframe")
+
+        # Only sheet files were published (no per-image standalone copies).
+        published_files = sorted(p.name for p in self.output.iterdir())
+        sheet_files = sorted(Path(s["path"]).name for s in manifest["sheets"])
+        self.assertEqual(published_files, sheet_files)
+
+        # Every cell maps cleanly back to the exact source file & hash.
+        for sheet in manifest["sheets"]:
+            sheet_path = Path(sheet["path"])
+            self.assertEqual(hashlib.sha256(sheet_path.read_bytes()).hexdigest(), sheet["sha256"])
+            for cell in sheet["cells"]:
+                src_path = Path(cell["source_path"])
+                self.assertEqual(hashlib.sha256(src_path.read_bytes()).hexdigest(), cell["source_sha256"])
+
+    def test_compare_sheet_labels_limits_and_conflict_protection(self):
+        a = self.root / "before.png"
+        b = self.root / "after.png"
+        Image.new("RGB", (800, 600), "#ef4444").save(a)
+        Image.new("RGB", (800, 600), "#22c55e").save(b)
+
+        payload, code = PREPARE.prepare_sheets(
+            [a, b], self.output, mode="compare", labels=["改前", "改后"]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(len(payload["sheets"]), 1)
+        sheet = payload["sheets"][0]
+        self.assertEqual(sheet["grid"], [2, 1])
+        self.assertEqual([c["label"] for c in sheet["cells"]], ["[01] 改前", "[02] 改后"])
+
+        # Overwriting an existing conflicting sheet file is refused.
+        sheet_path = Path(sheet["path"])
+        sheet_path.write_bytes(b"owned by another run")
+        conflict_payload, conflict_code = PREPARE.prepare_sheets(
+            [a, b], self.output, mode="compare", labels=["改前", "改后"]
+        )
+        self.assertEqual(conflict_code, 1)
+        self.assertEqual(conflict_payload["sheet_error"], "output_conflict")
+        self.assertEqual(sheet_path.read_bytes(), b"owned by another run")
+
+        # Compare rejects > 4 images; contact rejects < 2 images.
+        five = [self.root / f"c{i}.png" for i in range(5)]
+        for p in five:
+            Image.new("RGB", (100, 100), "#3b82f6").save(p)
+        err_payload, err_code = PREPARE.prepare_sheets(five, self.output, mode="compare")
+        self.assertEqual(err_code, 1)
+        self.assertEqual(err_payload["sheet_error"], "compare_requires_2_to_4_images")
+
+        one_payload, one_code = PREPARE.prepare_sheets([a], self.output, mode="contact")
+        self.assertEqual(one_code, 1)
+        self.assertEqual(one_payload["sheet_error"], "insufficient_images")
 
 
 if __name__ == "__main__":
