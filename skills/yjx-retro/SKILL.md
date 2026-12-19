@@ -22,10 +22,10 @@ disable-model-invocation: true
 
 ### 预检与分流
 
-读原始会话或派子代理前先做轻量预检，确认起点及范围内是否发生 `compaction`、跨 Agent `handoff`、`freshContext` 或多 `providerThreadId` 分段。T3 Code 会话、宿主未提供状态或上次复盘已出上下文时，运行 `scripts/extract-session-evidence.mjs --preflight`，由模型结合短摘要与 `runOutcomes` 确认真实起点（起点不同则用 `--since-ordinal <起点>` 重跑预检）。
+读原始会话或派子代理前先做轻量预检，确认起点及范围内是否发生 `compaction`、跨 Agent `handoff`、`freshContext` 或多 `providerThreadId` 分段。**只要是 T3 Code 会话、本轮出现过 `/clear` 或从交接文件续接，一律强制先运行 `scripts/extract-session-evidence.mjs --preflight`**（宿主未提供状态或上次复盘已出上下文时同理），禁止仅凭当前可见上下文看似干净就跳过预检；由模型结合短摘要与 `runOutcomes` 确认真实起点（起点不同则用 `--since-ordinal <起点>` 重跑预检）。
 
-- **轻量分支（无压缩/交接/`freshContext`、单主线且上下文完整）**：主代理直接复用当前上下文与必要只读核验，不重读磁盘主记录、不加载 `session-evidence.md`、不派取证子代理；无文档或代码改动提案时亦无需加载 `writing-for-agents` 或 `health-check`；仅缺子代理内部过程时按 [会话记录取证](references/session-evidence.md) 用 `--subagents-only` 补取。
-- **深度分支（存在压缩/交接/`freshContext`、跨分支回溯或复盘其他会话）**：已保留消息直接复用；缺失区段与外部会话读 [会话记录取证](references/session-evidence.md)，派发上下文隔离的取证子代理（`Start every subagent with a fresh context window (do not fork the current conversation).`）按需跑脚本回查原文并返回精简证据包。子代理受限无法执行脚本时，主代理说明限制并先生成临时索引再交只读检视，或分段读取后清理临时文件。
+- **轻量分支（已核验无压缩/交接/`freshContext`、单主线且上下文完整）**：主代理直接复用当前上下文与必要只读核验，不重读磁盘主记录、不加载 `session-evidence.md`、不派取证子代理；无文档或代码改动提案时亦无需加载 `writing-for-agents` 或 `health-check`；仅缺子代理内部过程时按 [会话记录取证](references/session-evidence.md) 用 `--subagents-only` 补取。
+- **深度分支（存在压缩/交接/`freshContext`、跨分支回溯或复盘其他会话）**：已保留消息直接复用；缺失区段与外部会话读 [会话记录取证](references/session-evidence.md)，**必须**派发上下文隔离的取证子代理（`Start every subagent with a fresh context window (do not fork the current conversation).`）按需跑脚本回查索引与子代理内部记录并返回精简证据包，不得直接在主上下文通读大索引。仅当子代理明确受限且已记录原因时，才由主代理先生成临时索引再交只读检视，或分段读取后清理临时文件。
 - **中途压缩**：轻量分支立即失效并切至深度分支；压缩前候选仅作线索，写入建议前须核对原文。
 
 预检返回的关联候选由模型判断是否属于任务。普通复盘的预览不足以判断时，按[会话记录取证](references/session-evidence.md#关联发现与完整回溯)枚举完整直接候选；仅在完整回溯时展开关系闭包，逐项标出审阅区段、排除理由或缺口。未回合并的侧聊也可能有独有知识。
@@ -45,7 +45,7 @@ disable-model-invocation: true
 - **能力闲置与低效绕行核查**：仅核查当前任务已涉足的决策点与执行链；存在可用工具、文档、Skill 或既定复用路径（含同目标审阅上下文续用）却手工绕行并造成可观察差距或重复浪费时，须备齐四项依据（可用能力依据、绕行实录、可观察差距与排除约束/受限反证）后方提改进。
 - **跨层规则分裂与版本漂移核查**：核查同一阶段同时生效的脚本、项目文档、Skill 与全局规则（排除归档、交接快照、已标注覆盖条款与索引指针）；发现参数、模型或门禁口径冲突且有真实误导风险时，优先合并并回指单一真源。
 
-提建议前核查实际生效源条款，优先在问题源头删改，不向更大作用域叠加规则。对外写入保留既有授权门禁；能用代码、规范核验的技术判断由 Agent 自主决定，不新增人工确认环节。
+提建议前核查实际生效源条款（拟改 Skill 或跨端常驻规则时同步核对其 `MAINTENANCE.md` 设计初衷与适用宿主范围），优先在问题源头删改，不向更大作用域叠加规则。对外写入保留既有授权门禁；能用代码、规范核验的技术判断由 Agent 自主决定，不新增人工确认环节。
 
 评估问题或复盘线索时，将“当下是否合理”与“是否固化为通用规则”解耦，按原因分流（已解决的不重提）：
 
