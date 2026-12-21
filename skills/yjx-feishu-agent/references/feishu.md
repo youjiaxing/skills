@@ -74,10 +74,11 @@ rebind 仅更改已存在群的 threadId，要求旧 UUID 完全匹配、新目�
 node skills/yjx-feishu-agent/scripts/receiver.mjs start
 node skills/yjx-feishu-agent/scripts/receiver.mjs status
 node skills/yjx-feishu-agent/scripts/receiver.mjs diagnose
+node skills/yjx-feishu-agent/scripts/receiver.mjs reload
 node skills/yjx-feishu-agent/scripts/receiver.mjs stop
 ```
 
-支持 `--state-dir PATH`。`start` 会等待心跳显示 `running` 且连接为 `connected` 才报告启动成功，随后仍须实群消息验收。`status` 区分运行、停止、死亡进程遗留锁、无 owner 的不完整锁以及未知状态；不能把一个残留 PID 文件当作接收器正在运行。`stop` 写入带当前实例 token 的停止请求，由接收器优雅关闭长连接、等待已接任务完成，再释放锁并退出；不会按 PID 强杀进程。
+支持 `--state-dir PATH`。`start` 会等待心跳显示 `running` 且连接为 `connected` 才报告启动成功，随后仍须实群消息验收。`status` 区分运行、停止、死亡进程遗留锁、无 owner 的不完整锁以及未知状态；不能把一个残留 PID 文件当作接收器正在运行。`stop` 写入带当前实例 token 的停止请求，由接收器优雅关闭长连接、等待已接任务完成，再释放锁并退出；不会按 PID 强杀进程。`reload` 只写入当前实例的重载请求并立即返回，不关闭恢复、不等待退出。入站回合要用它加载新代码，不要调用 `stop`；接收器在已接工作收尾后自行拉起新进程。
 
 接收器离线、异常退出或未自动恢复时，先执行 `diagnose`，再决定是否 `start`；启动可能刷新系统任务的最近结果。该命令仅输出 JSON，不清锁、改配置、保存快照、发消息或触发任务。它分别读取接收器锁与心跳、生命周期/恢复互斥锁、恢复意图、最近故障和本机安装记录；单个文件损坏仍保留其他可读证据。`lastFailure.ownerPidMatches` 只比较 PID，不证明两条记录属于同一次进程实例。
 

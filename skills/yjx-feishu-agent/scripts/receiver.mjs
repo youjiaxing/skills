@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { realpathSync } from 'node:fs';
-import { mkdir, readFile, writeFile, open, rm } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -10,7 +10,7 @@ import { defaultStateDir } from './codex.mjs';
 import { loadCredentials } from './feishu-credentials.mjs';
 import { receiverPaths, receiverStatus, recoverReceiverLock, readJson, readRuntimeSnapshot, atomicJson, processAlive } from './receiver-runtime.mjs';
 import { outboundFollowUpSummary } from './outbound-followup.mjs';
-import { withReceiverControl, recoveryEnabled, setRecovery, recoverManagedReceiver } from './receiver-recovery.mjs';
+import { withReceiverControl, recoveryEnabled, setRecovery, recoverManagedReceiver, spawnManagedServe } from './receiver-recovery.mjs';
 import { deliverySummary } from './message-diagnostics.mjs';
 import { receiverDiagnosis } from './receiver-diagnostics.mjs';
 
@@ -154,23 +154,19 @@ function decodeTask(buffer) {
 }
 
 async function startPosix(paths, stateDir) {
-  const log = await open(path.join(paths.runtime, 'receiver.log'), 'a', 0o600);
-  try {
-    const child = spawn(process.execPath, [script, 'serve', '--managed', '--state-dir', stateDir], {
-      detached: true, stdio: ['ignore', log.fd, log.fd], cwd: path.dirname(script), shell: false,
-    });
-    await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
-    child.unref();
-  } finally { await log.close(); }
+  await spawnManagedServe({
+    script, stateDir, cwd: path.dirname(script),
+    logPath: path.join(paths.runtime, 'receiver.log'),
+  });
 }
 
 export async function main(argv) {
   const [command, ...rest] = argv;
   if (!command || command === '--help') {
-    process.stdout.write('Usage: node receiver.mjs start|stop|status|diagnose|recover-lock [--state-dir PATH]\nWindows: current-user logon task with up to three failure retries. stop disables managed auto-start until start.\nmacOS/Linux: detached Node process; no scheduler installed.\ndiagnose is read-only; Windows task/process metadata and event availability are queried over the last 7 days.\nrecover-lock is explicit and only removes a receiver lock whose PID is confirmed absent.\n');
+    process.stdout.write('Usage: node receiver.mjs start|stop|reload|status|diagnose|recover-lock [--state-dir PATH]\nWindows: current-user logon task with up to three failure retries. stop disables managed auto-start until start.\nmacOS/Linux: detached Node process; no scheduler installed.\nreload requests a restart and returns immediately; the running process respawns after current work. Use it from an inbound turn instead of stop.\ndiagnose is read-only; Windows task/process metadata and event availability are queried over the last 7 days.\nrecover-lock is explicit and only removes a receiver lock whose PID is confirmed absent.\n');
     return;
   }
-  if (!['start', 'stop', 'status', 'diagnose', 'recover-lock'].includes(command) ||
+  if (!['start', 'stop', 'reload', 'status', 'diagnose', 'recover-lock'].includes(command) ||
       (rest.length && (rest.length !== 2 || rest[0] !== '--state-dir' || !rest[1]))) throw new Error('Invalid arguments');
   const stateDir = path.resolve(rest[1] ?? defaultStateDir());
   const { appId } = await loadCredentials(stateDir);
@@ -191,6 +187,20 @@ export async function main(argv) {
   }
   if (command === 'recover-lock') {
     print({ recovered: await recoverReceiverLock(appId), ...await receiverStatus(appId) });
+    return;
+  }
+  if (command === 'reload') {
+    const owner = await withReceiverControl(paths, async () => {
+      if (!await recoveryEnabled(paths, stateDir)) throw new Error('Receiver recovery is disabled; use start after an explicit stop');
+      const current = await receiverStatus(appId);
+      if (current.state !== 'running') throw new Error('Receiver is not running; use start');
+      const currentOwner = await readJson(path.join(paths.lock, 'owner.json'));
+      await atomicJson(path.join(paths.runtime, 'reload.json'), {
+        pid: currentOwner.pid, token: currentOwner.token, requestedAt: new Date().toISOString(),
+      });
+      return currentOwner;
+    });
+    print({ state: 'reload_requested', pid: owner.pid });
     return;
   }
   if (command === 'stop') {
@@ -216,6 +226,7 @@ export async function main(argv) {
     if (!['running', 'stopped'].includes(current.state)) throw new Error('Receiver ownership is not confirmed; inspect status and receiver locks before starting');
     await setRecovery(paths, stateDir, true);
     await rm(path.join(paths.runtime, 'stop.json'), { force: true });
+    await rm(path.join(paths.runtime, 'reload.json'), { force: true });
     if (process.platform === 'win32') await startWindows(paths, stateDir);
     else if (current.state !== 'running') await startPosix(paths, stateDir);
   });

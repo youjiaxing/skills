@@ -1,10 +1,10 @@
 import { mkdir, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { digest, writeJournal } from './feishu-core.mjs';
+import { feedbackOutcome } from './feedback-outcome.mjs';
 
+export { feedbackOutcome };
 export const feedbackEmoji = { accepted: 'OnIt', completed: 'DONE', attention: 'CrossMark' };
-export const feedbackOutcome = record => record.codexStatus === 'completed' && (record.deliveryVersion === 2 ? record.answerMessageId : record.replyMessageId)
-  ? 'completed' : 'attention';
 
 // Separate from task journals: the receiver never awaits network marker work.
 // One chain per request owns all marker mutations, including late API receipts.
@@ -21,7 +21,7 @@ export function createProcessingFeedback({ stateDir, appId, transport, log = () 
 
   async function converge(state, save) {
     const emoji = feedbackEmoji[state.desired];
-    if (state.attempts[state.desired]?.status === 'rejected') delete state.attempts[state.desired];
+    if (['rejected','deleted'].includes(state.attempts[state.desired]?.status)) delete state.attempts[state.desired];
     if (!state.attempts[state.desired]) {
       const existing = (await transport.list(state.messageId, emoji)).filter(item => own(item, emoji));
       // Preexisting bot reactions belong to someone else; leave them untouched.
@@ -83,7 +83,8 @@ export function createProcessingFeedback({ stateDir, appId, transport, log = () 
       state ??= { version:1, ...snapshot, desired:'accepted', attempts:{} };
       if ((state.revision ?? 0) > snapshot.revision) return;
       state.revision = snapshot.revision;
-      if (state.desired === 'accepted' || desired !== 'accepted') state.desired = desired;
+      // Completed stays against a late accepted ack. Attention may return to accepted.
+      if (desired !== 'accepted' || state.desired !== 'completed') state.desired = desired;
       const save = () => writeJournal(file, state);
       await save();
       await converge(state, save);

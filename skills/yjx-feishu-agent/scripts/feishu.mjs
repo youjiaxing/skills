@@ -22,7 +22,7 @@ import { reactionTransport } from './reaction-transport.mjs';
 import { createFeishuRateLimiter, parseRetryAfterHeaders } from './feishu-rate-limit.mjs';
 import { safeFailure } from './message-diagnostics.mjs';
 import { renderReply } from './reply-renderer.mjs';
-import { withReceiverControl, recoveryEnabled, recordRuntimeFailure, runtimeFailure, recoverManagedReceiver } from './receiver-recovery.mjs';
+import { withReceiverControl, recoveryEnabled, recordRuntimeFailure, runtimeFailure, recoverManagedReceiver, spawnManagedServe, finishReload } from './receiver-recovery.mjs';
 
 let runtimeFailurePaths;
 let recordedRuntimeError;
@@ -324,6 +324,8 @@ export async function main(argv) {
       runtimeStage = 'stop_control';
       const control = await readJson(path.join(runtimePaths.runtime, 'stop.json'));
       if (control?.pid === process.pid && control?.token === owner.token) { stop('control'); break; }
+      const reload = await readJson(path.join(runtimePaths.runtime, 'reload.json'));
+      if (reload?.pid === process.pid && reload?.token === owner.token) { stop('reload'); break; }
       if (state === 'connected') connected = true;
       if (state === 'failed' || (!connected && Date.now() > deadline)) {
         stopReason=state==='failed' ? 'connection_failed' : 'startup_timeout';
@@ -346,6 +348,16 @@ export async function main(argv) {
         await release();
         process.removeListener('SIGINT', onInterrupt);
         process.removeListener('SIGTERM', onTerminate);
+        try {
+          await finishReload({
+            stopReason, paths: runtimePaths, stateDir,
+            spawnServe: () => spawnManagedServe({
+              script: fileURLToPath(import.meta.url), stateDir,
+              cwd: path.dirname(fileURLToPath(import.meta.url)),
+              logPath: path.join(runtimePaths.runtime, 'receiver.log'),
+            }),
+          });
+        } catch (error) { print({type:'reload-spawn-failed',failure:safeFailure(error,'reload')}); }
       }
     }
   }

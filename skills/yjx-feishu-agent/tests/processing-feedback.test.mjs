@@ -127,6 +127,17 @@ test('restart uses persisted completion evidence, does not reapply old accepted 
   assert.deepEqual(f.items.map(i => i.reaction_id),['DONE']);
   assert.equal(feedbackOutcome({status:'replied',codexStatus:'completed'}),'attention');
   assert.equal(feedbackOutcome({codexStatus:'blocked',replyMessageId:'om_error'}),'attention');
+  assert.equal(feedbackOutcome({status:'accepted'}),'accepted');
+  assert.equal(feedbackOutcome({codexStatus:'running',awaitingResult:true,deliveryVersion:2}),'accepted');
+  assert.equal(feedbackOutcome({codexStatus:'queued',awaitingResult:true,deliveryVersion:2}),'accepted');
+  assert.equal(feedbackOutcome({codexStatus:'waiting',awaitingResult:true,deliveryVersion:2}),'accepted');
+  assert.equal(feedbackOutcome({codexStatus:'unconfirmed',awaitingResult:true,deliveryVersion:2}),'accepted');
+  assert.equal(feedbackOutcome({codexStatus:'completed',deliveryVersion:2}),'accepted');
+  assert.equal(feedbackOutcome({codexStatus:'completed',deliveryVersion:2,answerMessageId:'om_a'}),'completed');
+  assert.equal(feedbackOutcome({codexStatus:'unconfirmed',awaitingResult:false,deliveryVersion:2}),'attention');
+  assert.equal(feedbackOutcome({status:'unconfirmed',codexStatus:'running'}),'attention');
+  assert.equal(feedbackOutcome({codexStatus:'failed'}),'attention');
+  assert.equal(feedbackOutcome({feedbackFailure:{code:'x'},codexStatus:'running',awaitingResult:true,deliveryVersion:2}),'attention');
 });
 
 test('safe marker warning is persisted and cleared after a confirmed terminal transition',async t=>{
@@ -151,8 +162,8 @@ test('restart covers durable admission before first marker write, excluding pre-
   const old = {...record,requestId:`fs-${digest('old')}`,messageId:'om_old',status:'accepted'};
   await writeJournal(path.join(f.root,'messages',`${old.requestId}.json`),old);
   await f.feedback.recover(); await f.feedback.stop();
-  assert.equal((await f.journal()).desired,'attention');
-  assert.deepEqual(f.calls.filter(c => c[0] === 'create'),[['create',record.messageId,'CrossMark']]);
+  assert.equal((await f.journal()).desired,'accepted');
+  assert.deepEqual(f.calls.filter(c => c[0] === 'create'),[['create',record.messageId,'OnIt']]);
 });
 
 const config = {version:1, bindings:[{chatId:'oc_test',users:['ou_user'],threadId:'11111111-1111-4111-8111-111111111111'}]};
@@ -214,6 +225,24 @@ test('marker network waits never hold up Codex or its reply',async t => {
   await receiver.handle(event); await receiver.stop();
   assert.ok(sent && replied);
   release(); await f.feedback.stop();
+});
+
+test('attention can return to accepted; completed cannot', async t => {
+  const f = await fixture(t);
+  f.feedback.update(record,'accepted'); await f.feedback.stop();
+  f.feedback.update({...record,feedbackRevision:1},'attention'); await f.feedback.stop();
+  assert.equal((await f.journal()).desired,'attention');
+  f.feedback.update({...record,feedbackRevision:2},'accepted'); await f.feedback.stop();
+  assert.equal((await f.journal()).desired,'accepted');
+  assert.equal(f.items.at(-1).reaction_type.emoji_type,'OnIt');
+  f.feedback.update({...record,feedbackRevision:3},'completed'); await f.feedback.stop();
+  f.feedback.update({...record,feedbackRevision:4},'accepted'); await f.feedback.stop();
+  assert.equal((await f.journal()).desired,'completed');
+});
+
+test('native in-flight results keep accepted instead of CrossMark', async t => {
+  const waiting = await runReceiver(t,{send:async () => ({status:'waiting'})});
+  assert.deepEqual(waiting.marks,['accepted','accepted']);
 });
 
 test('dedicated HTTP transport aborts slow token fetch and paginates without secret errors',async () => {

@@ -7,6 +7,7 @@ import { sendAgent, validateAgentTargets } from './agent-targets.mjs';
 import { bodyText, decodeBody } from './feishu-content.mjs';
 import { recordAdmission, safeFailure } from './message-diagnostics.mjs';
 import { createDeliveryJobs, bounded } from './delivery-jobs.mjs';
+import { feedbackOutcome } from './feedback-outcome.mjs';
 import { requestT3Status } from './t3.mjs';
 
 export const digest = (text) => createHash('sha256').update(text).digest('hex');
@@ -302,7 +303,15 @@ export function createReceiver({ appId, botId, config, stateDir, reply, send = s
       }
       log({ type: 'request', requestId: record.requestId, status: 'unconfirmed', failure:record.failure });
     } finally {
-      if (!background) feedback.update(record, record.codexStatus === 'completed' && durableAnswerReceipt ? 'completed' : 'attention');
+      if (!background) {
+        const snapshot = durableAnswerReceipt ? record : {
+          ...record,
+          replyMessageId: undefined,
+          answerMessageId: undefined,
+          ...(record.codexStatus === 'completed' ? { deliveryVersion: 1 } : {}),
+        };
+        feedback.update(record, feedbackOutcome(snapshot));
+      }
     }
   }
 

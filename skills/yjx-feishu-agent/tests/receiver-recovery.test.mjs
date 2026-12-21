@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, readFile, rename } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { recoveryEnabled, setRecovery, runtimeFailure, withReceiverControl } from '../scripts/receiver-recovery.mjs';
+import { recoveryEnabled, setRecovery, runtimeFailure, withReceiverControl, finishReload } from '../scripts/receiver-recovery.mjs';
 import { atomicJson } from '../scripts/receiver-runtime.mjs';
 
 test('explicit stop policy serializes against pending managed startup and scopes state directory', async t => {
@@ -52,4 +52,24 @@ test('failure metadata excludes SDK payloads, secrets and arbitrary exception st
   const failure = runtimeFailure({ code: 'EPERM', message: 'appSecret=private', config: { token: 'private' }, apiCode: 42 }, 'receiver');
   assert.deepEqual(failure, { stage: 'receiver', code: 'RUNTIME_FAILURE', systemCode: 'EPERM', apiCode: 42 });
   assert.doesNotMatch(JSON.stringify(runtimeFailure({ code: 'private', stack: 'private' }, 'receiver')), /private/);
+});
+
+test('reload exit respawns only when recovery stays enabled', async t => {
+  const runtime = await mkdtemp(path.join(os.tmpdir(), 'yjx-reload-'));
+  t.after(() => rm(runtime, { recursive: true, force: true }));
+  const paths = { runtime };
+  const stateDir = 'fixture-state';
+  await atomicJson(path.join(runtime, 'reload.json'), { pid: 1, token: 't' });
+  const spawned = [];
+  assert.deepEqual(await finishReload({ stopReason: 'control', paths, stateDir, spawnServe: async () => spawned.push('x') }), { respawned: false });
+  assert.equal(spawned.length, 0);
+  await setRecovery(paths, stateDir, true);
+  await atomicJson(path.join(runtime, 'reload.json'), { pid: 1, token: 't' });
+  assert.deepEqual(await finishReload({ stopReason: 'reload', paths, stateDir, spawnServe: async () => spawned.push('ok') }), { respawned: true });
+  assert.deepEqual(spawned, ['ok']);
+  await assert.rejects(readFile(path.join(runtime, 'reload.json')));
+  await setRecovery(paths, stateDir, false);
+  await atomicJson(path.join(runtime, 'reload.json'), { pid: 1, token: 't' });
+  assert.deepEqual(await finishReload({ stopReason: 'reload', paths, stateDir, spawnServe: async () => spawned.push('no') }), { respawned: false });
+  assert.deepEqual(spawned, ['ok']);
 });

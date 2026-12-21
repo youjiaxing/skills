@@ -1,5 +1,6 @@
 import path from 'node:path';
-import { appendFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { appendFile, open, rm } from 'node:fs/promises';
 import { lockThread } from './state.mjs';
 import { readJson, atomicJson, receiverStatus, recoverReceiverLock } from './receiver-runtime.mjs';
 
@@ -45,4 +46,26 @@ export async function recordRuntimeFailure(paths, error, stage) {
   await atomicJson(path.join(paths.runtime, 'last-failure.json'), failure);
   await appendFile(path.join(paths.runtime, 'failures.ndjson'), `${JSON.stringify(failure)}\n`, { mode: 0o600 });
   return failure;
+}
+
+export async function spawnManagedServe({ node = process.execPath, script, stateDir, cwd, logPath }) {
+  const log = await open(logPath, 'a', 0o600);
+  try {
+    const child = spawn(node, [script, 'serve', '--managed', '--state-dir', stateDir], {
+      detached: true, stdio: ['ignore', log.fd, log.fd], cwd, shell: false, windowsHide: true,
+    });
+    await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
+    child.unref();
+    return child;
+  } finally { await log.close(); }
+}
+
+// After a reload request, the dying process must spawn the successor itself.
+// Callers wait for the inbound job to finish first; this must not run under stop.
+export async function finishReload({ stopReason, paths, stateDir, spawnServe }) {
+  if (stopReason !== 'reload') return { respawned: false };
+  await rm(path.join(paths.runtime, 'reload.json'), { force: true });
+  if (!await recoveryEnabled(paths, stateDir)) return { respawned: false };
+  await spawnServe();
+  return { respawned: true };
 }

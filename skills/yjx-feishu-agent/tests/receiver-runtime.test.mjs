@@ -6,7 +6,7 @@ import path from 'node:path';
 import { writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { receiverPaths, receiverStatus, recoverReceiverLock, atomicJson } from '../scripts/receiver-runtime.mjs';
-import { recoverManagedReceiver } from '../scripts/receiver-recovery.mjs';
+import { recoverManagedReceiver, recoveryEnabled } from '../scripts/receiver-recovery.mjs';
 import { taskDefinition, legacyTaskDefinition, previousTaskDefinition, matchesTask, windowsArgument, main } from '../scripts/receiver.mjs';
 import { saveCredentials } from '../scripts/feishu-credentials.mjs';
 
@@ -216,4 +216,34 @@ test('scheduled task ownership includes current-user logon trigger', () => {
   ]) assert.equal(matchesTask(change, definition), false);
   assert.equal(matchesTask(legacyTaskDefinition({ sid: 'S-1-5-21-123', node: 'C:\\Program Files\\node.exe', args: ['C:\\含空格 path\\feishu.mjs', 'serve', '--state-dir', 'D:\\a & b\\'].map(windowsArgument).join(' '), cwd: 'D:\\a & b' }), legacyTaskDefinition({ sid: 'S-1-5-21-123', node: 'C:\\Program Files\\node.exe', args: ['C:\\含空格 path\\feishu.mjs', 'serve', '--state-dir', 'D:\\a & b\\'].map(windowsArgument).join(' '), cwd: 'D:\\a & b' })), true);
   assert.equal(matchesTask(previousTaskDefinition({ sid: 'S-1-5-21-123', node: 'C:\\Program Files\\node.exe', args: ['C:\\含空格 path\\feishu.mjs', 'serve', '--state-dir', 'D:\\a & b\\'].map(windowsArgument).join(' '), cwd: 'D:\\a & b' }), previousTaskDefinition({ sid: 'S-1-5-21-123', node: 'C:\\Program Files\\node.exe', args: ['C:\\含空格 path\\feishu.mjs', 'serve', '--state-dir', 'D:\\a & b\\'].map(windowsArgument).join(' '), cwd: 'D:\\a & b' })), true);
+});
+
+test('reload requests a restart without disabling recovery or waiting', async t => {
+  const f = await fixture(t);
+  const owner = { pid: process.pid, token: 'fixture-owner' };
+  await writeFile(path.join(f.paths.lock, 'owner.json'), JSON.stringify(owner));
+  await writeFile(path.join(f.paths.runtime, 'status.json'), JSON.stringify({
+    ...owner, connection: 'connected', updatedAt: new Date().toISOString(),
+  }));
+  const stateDir = path.join(f.home, 'state');
+  await saveCredentials({ appId: 'cli_fixture', appSecret: 'fixture-only' }, stateDir);
+  await atomicJson(path.join(f.paths.runtime, 'recovery.json'), { enabled: true, stateDir });
+  t.mock.method(os, 'homedir', () => f.home);
+  await main(['reload', '--state-dir', stateDir]);
+  assert.equal(await recoveryEnabled(f.paths, stateDir), true);
+  const reload = JSON.parse(await readFile(path.join(f.paths.runtime, 'reload.json'), 'utf8'));
+  assert.equal(reload.pid, owner.pid);
+  assert.equal(reload.token, owner.token);
+  await assert.rejects(access(path.join(f.paths.runtime, 'stop.json')));
+});
+
+test('reload refuses a stopped receiver or disabled recovery', async t => {
+  const f = await fixture(t);
+  const stateDir = path.join(f.home, 'state');
+  await saveCredentials({ appId: 'cli_fixture', appSecret: 'fixture-only' }, stateDir);
+  t.mock.method(os, 'homedir', () => f.home);
+  await assert.rejects(main(['reload', '--state-dir', stateDir]), /recovery is disabled/);
+  await atomicJson(path.join(f.paths.runtime, 'recovery.json'), { enabled: true, stateDir });
+  await rm(f.paths.lock, { recursive: true });
+  await assert.rejects(main(['reload', '--state-dir', stateDir]), /not running/);
 });

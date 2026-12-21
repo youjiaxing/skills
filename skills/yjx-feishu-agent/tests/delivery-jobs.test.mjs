@@ -124,6 +124,14 @@ test('lost answer receipts retry only the frozen delivery within the Feishu dedu
   await f.jobs.stop();
 });
 
+test('in-flight T3 unconfirmed does not raise CrossMark',async t=>{
+  const f=await fixture(t);
+  await f.jobs.track(f.record,{binding:{chatId:'oc_test'}},{agent:'t3',status:'unconfirmed',submitted:true});
+  assert.equal(f.marks.at(-1),'accepted');
+  assert.ok(!f.marks.includes('attention'));
+  await f.jobs.stop();
+});
+
 test('an ambiguous write past the dedupe window is retained and marked, never blindly resent',async t=>{
   let calls=0;
   const f=await fixture(t,{reply:async()=>{calls++;throw new Error('lost');}});

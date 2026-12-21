@@ -3,6 +3,7 @@ import path from 'node:path';
 import { digest, resultText, writeJournal } from './feishu-core.mjs';
 import { safeFailure } from './message-diagnostics.mjs';
 import { readRecord } from './state.mjs';
+import { feedbackOutcome } from './feedback-outcome.mjs';
 
 const terminal = status => ['completed','failed','interrupted','blocked'].includes(status);
 const isProcessing = (status, awaitingResult) => awaitingResult === true && status !== 'waiting';
@@ -33,9 +34,7 @@ export function createDeliveryJobs({directory, stateDir, appId, reply, prepareRe
   let stopped = false;
   const save = entry => writeJournal(entry.file, entry.record);
   const itemFor = record => ({binding:{chatId:record.chatId}});
-  const mark = record => feedback.update(record,
-    record.codexStatus === 'completed' && record.answerMessageId ? 'completed'
-      : ['failed','interrupted','blocked','unconfirmed'].includes(record.codexStatus) || record.feedbackFailure ? 'attention' : 'accepted');
+  const mark = record => feedback.update(record, feedbackOutcome(record));
 
   function entryFor(record, item, file = path.join(directory, `${record.requestId}.json`)) {
     let entry = entries.get(file);
