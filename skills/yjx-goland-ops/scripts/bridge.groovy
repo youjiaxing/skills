@@ -624,17 +624,16 @@ def taskAction = { p ->
     }
     if (taskModalBlocked()) { finish([outcome: 'blocked', code: 'IDE_MODAL_DIALOG', message: '目标 IDE 存在模态对话框，未执行任务操作']); return }
     acquire(p.basePath + '\\task')
-    if (operation == 'task.create' && args.useCurrentBranches) {
-        // Binds branches the caller already checked out. Records feature branches only: with no
-        // original branch, task merge refuses instead of merging e.g. release_x into a feature branch.
+    def bound
+    if (operation == 'task.create') {
         taskEnsureClean(p)
         // Enumerate every repository: VcsTaskHandler.getCurrentTasks() silently skips detached repos
         // and collapses to one branch group when Git branch sync is enabled.
-        def bound = taskRepositories(p).collect { r -> [path: r.presentableUrl.toString(), branch: r.currentBranchName?.toString(), state: r.state?.toString(), vcs: r.vcs?.name?.toString()] }
+        bound = taskRepositories(p).collect { r -> [path: r.presentableUrl.toString(), branch: r.currentBranchName?.toString(), state: r.state?.toString(), vcs: r.vcs?.name?.toString()] }
         if (!bound) fail('NO_VCS_REPOSITORY', '项目内没有可绑定的 VCS 仓库')
         def names = { items -> items.collect { new File(it.path).name }.join(', ') }
         def foreign = bound.findAll { it.vcs != 'Git' }
-        if (foreign) fail('UNSUPPORTED_VCS', '绑定当前分支仅支持 Git 仓库：' + names(foreign))
+        if (foreign) fail('UNSUPPORTED_VCS', '创建任务仅支持 Git 仓库：' + names(foreign))
         def detached = bound.findAll { !it.branch }
         if (detached) fail('DETACHED_HEAD', '以下仓库未处于分支上，先切到要绑定的分支：' + names(detached))
         def abnormal = bound.findAll { it.state != 'NORMAL' }
@@ -642,6 +641,9 @@ def taskAction = { p ->
         // The IDE learns about external checkouts asynchronously; refuse rather than bind a stale branch.
         def stale = bound.findAll { taskDiskBranch(it.path) != it.branch }
         if (stale) fail('IDE_VCS_STALE', 'IDE 记录的当前分支与磁盘 HEAD 不一致，IDE 可能尚未感知外部切换，稍后重试：' + names(stale))
+    }
+    if (operation == 'task.create' && args.useCurrentBranches) {
+        // Existing branches deliberately have no merge target.
         def infos = bound.groupBy { it.branch }.collect { name, items -> new VcsTaskHandler.TaskInfo(name, items.collect { it.path }) }
         def expected = bound.collectEntries { [(it.path): it.branch] }
         def impl = manager as TaskManagerImpl
@@ -662,7 +664,6 @@ def taskAction = { p ->
         return
     }
     if (operation == 'task.create') {
-        taskEnsureClean(p)
         if (taskAllBranches(p).any { !it.remote && it.name == args.branch }) fail('BRANCH_EXISTS', '任务分支已存在：' + args.branch)
         def impl = manager as TaskManagerImpl
         def previous = manager.activeTask
@@ -672,10 +673,17 @@ def taskAction = { p ->
         impl.createBranch(task, previous, args.branch.toString(), null)
         impl.activateTask(task, true, true)
         p.save()
-        def expectedId = task.id
+        def originals = bound.collectEntries { [(it.path): it.branch] }
+        def features = bound.collectEntries { [(it.path): args.branch] }
         watch {
             def actual = taskSnapshot(p, task)
-            if (actual.active && taskBranchReady(actual, actual.featureBranches)) return [outcome: 'ok', task: actual, message: '任务与功能分支已创建并激活']
+            if (actual.active && taskBranchReady(actual, actual.featureBranches)) {
+                def recorded = { branches -> branches.collectEntries { [(it.repository): it.name] } }
+                if (recorded(actual.originalBranches) != originals || recorded(actual.featureBranches) != features)
+                    return [outcome: 'blocked', code: 'TASK_BRANCH_MISMATCH', task: actual, message: '任务已创建，但原始分支或功能分支关联与预期不符，请核查，勿重复创建']
+                if (bound.every { taskDiskBranch(it.path) == args.branch })
+                    return [outcome: 'ok', task: actual, message: '任务与功能分支已创建并激活']
+            }
             if (taskModalBlocked()) return [outcome: 'blocked', code: 'IDE_MODAL_DIALOG', task: actual, message: '分支操作打开了模态对话框；任务可能已部分创建，查询原 request ID']
             null
         }
