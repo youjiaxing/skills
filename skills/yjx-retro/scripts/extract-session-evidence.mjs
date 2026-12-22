@@ -11,6 +11,11 @@ import { discoverT3Relations, formatSessionRelations, summarizeSessionRelations 
 const RETRO_SKILL_NAMES = new Set(["yjx-retro", "yjx-retro-skill"]);
 const RUN_OUTCOME_FOLLOWING_RUNS = 3;
 
+function isCancelledStatus(status) {
+  const s = String(status || "").toLowerCase();
+  return s === "cancelled" || s === "canceled";
+}
+
 function oneLine(text, max) {
   return String(text ?? "").replace(/\s+/g, " ").trim().slice(0, max);
 }
@@ -1660,6 +1665,189 @@ export function analyzeT3Thread(dbPath, rawThreadId, opts = {}) {
       }
     }
 
+    const hasMessagesTable = Boolean(
+      db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'orchestration_v2_projection_messages'")
+        .get()
+    );
+    const itemRunIds = new Set(items.map((it) => it.run_id).filter(Boolean));
+    if (hasMessagesTable) {
+      const msgCols = new Set(
+        db
+          .prepare("PRAGMA table_info(orchestration_v2_projection_messages)")
+          .all()
+          .map((c) => c.name)
+      );
+      const requiredMsgCols = ["message_id", "thread_id", "run_id", "role", "created_at", "updated_at", "payload_json"];
+      const missingMsgCols = requiredMsgCols.filter((c) => !msgCols.has(c));
+      if (missingMsgCols.length > 0) {
+        historicalGaps.push({
+          location: "T3:table=orchestration_v2_projection_messages",
+          itemId: null,
+          reason: `messages-table-schema-incompatible (missing: ${missingMsgCols.join(",")}); cancelled-run messages skipped`,
+        });
+      } else {
+        const sinceMs = timestampMs(opts.sinceTime ?? null);
+        const untilMs = timestampMs(opts.untilTime ?? null);
+        const hasOrdinalBound = sinceOrdinal !== null || untilOrdinal !== null;
+        const hasTimeBound = sinceMs !== null || untilMs !== null;
+        const invertedOrdinalBound =
+          sinceOrdinal !== null && untilOrdinal !== null && sinceOrdinal > untilOrdinal;
+        const invertedTimeBound =
+          sinceMs !== null && untilMs !== null && sinceMs >= untilMs;
+        const runBandMode =
+          (sinceOrdinal !== null && sinceOrdinal >= 1000000) ||
+          (untilOrdinal !== null && untilOrdinal >= 1000000);
+        const inRangeRunOrds = [...inRangeRunIds]
+          .map((id) => runById.get(id)?.ordinal)
+          .filter((n) => typeof n === "number" && Number.isFinite(n));
+        const minInRangeRunOrd = inRangeRunOrds.length > 0 ? Math.min(...inRangeRunOrds) : null;
+        const maxInRangeRunOrd = inRangeRunOrds.length > 0 ? Math.max(...inRangeRunOrds) : null;
+        const msgStmt = db.prepare(
+          "SELECT message_id, created_at, updated_at, payload_json FROM orchestration_v2_projection_messages WHERE thread_id = ? AND run_id = ? AND role = 'user' ORDER BY created_at"
+        );
+        const recoveredInputs = [];
+        const cancelledRuns =
+          invertedOrdinalBound || invertedTimeBound
+            ? []
+            : runs.filter((r) => isCancelledStatus(r.status) && !itemRunIds.has(r.runId));
+        for (const r of cancelledRuns) {
+          if (hasOrdinalBound) {
+            if (runBandMode) {
+              if (sinceOrdinal !== null && r.ordinal * 1000000 + 999999 < sinceOrdinal) continue;
+              if (untilOrdinal !== null && r.ordinal * 1000000 > untilOrdinal) continue;
+            } else {
+              if (sinceOrdinal !== null && (minInRangeRunOrd === null || r.ordinal < minInRangeRunOrd)) continue;
+              if (untilOrdinal !== null && (maxInRangeRunOrd === null || r.ordinal > maxInRangeRunOrd)) continue;
+            }
+          }
+          const runTsMs = timestampMs(r.requestedAt || r.completedAt || null);
+          if (hasTimeBound && runTsMs !== null) {
+            if (sinceMs !== null && runTsMs < sinceMs) continue;
+            if (untilMs !== null && runTsMs >= untilMs) continue;
+          }
+          const rows = msgStmt.all(threadId, r.runId);
+          if (!rows.length) continue;
+          const agentTag = `${r.providerInstanceId || "unknown"}${r.model ? `/${r.model}` : ""} (run #${r.ordinal})`;
+          const acceptedForRun = [];
+          for (const m of rows) {
+            const loc = `T3:msg=${m.message_id}`;
+            const rawMp = safeJsonParse(m.payload_json);
+            const mp = rawMp && typeof rawMp === "object" && !Array.isArray(rawMp) ? rawMp : null;
+            if (!mp) {
+              historicalGaps.push({
+                location: loc,
+                itemId: m.message_id,
+                reason: "cancelled-run-message-payload-invalid; skipped",
+              });
+              continue;
+            }
+            const msgCreated = mp.createdAt || m.created_at || null;
+            const msgCreatedMs = timestampMs(msgCreated);
+            if (hasTimeBound) {
+              if (msgCreatedMs === null) {
+                historicalGaps.push({
+                  location: loc,
+                  itemId: m.message_id,
+                  reason: "cancelled-run-message-timestamp-missing; excluded under time bound",
+                });
+                continue;
+              }
+              if (sinceMs !== null && msgCreatedMs < sinceMs) continue;
+              if (untilMs !== null && msgCreatedMs >= untilMs) continue;
+            }
+            if (untilMs !== null) {
+              const updatedCandidates = [timestampMs(mp.updatedAt), timestampMs(m.updated_at)].filter(
+                (v) => v !== null
+              );
+              if (updatedCandidates.length === 0) {
+                historicalGaps.push({
+                  location: loc,
+                  itemId: m.message_id,
+                  reason: "cancelled-run-message-updated-timestamp-missing; excluded under cutoff",
+                });
+                continue;
+              }
+              if (Math.max(...updatedCandidates) >= untilMs) {
+                historicalGaps.push({
+                  location: loc,
+                  itemId: m.message_id,
+                  reason: "cancelled-run-message-updated-after-cutoff; historical value unavailable",
+                });
+                continue;
+              }
+            }
+            const decodedMsgId = safeDecodeURIComponent(m.message_id || "");
+            if (
+              decodedMsgId.startsWith("scheduled-task-message:") ||
+              parseScheduledTaskMessage(m.message_id, mp) ||
+              parseScheduledTaskMessage(`turn-item:message:${m.message_id}`, mp)
+            ) {
+              continue;
+            }
+            if (isAgentRelayMessage(mp)) continue;
+            if (mp.createdBy !== "user") continue;
+            const rawText = typeof mp.text === "string" ? mp.text : "";
+            const cls = classifyUserMessage(rawText);
+            if (cls.kind !== "human") continue;
+            const citations = decodeT3Citations(cls.cleanText);
+            const tokens = extractSkillTokens(cls.cleanText);
+            if (tokens.length > 0) {
+              skillTokens.push({
+                location: loc,
+                itemId: m.message_id,
+                ordinal: null,
+                runOrdinal: r.ordinal,
+                names: tokens,
+                userPreview: `[cancelled-run user message] ${oneLine(cls.cleanText, 80)}`,
+              });
+            }
+            acceptedForRun.push({
+              index: 0,
+              location: loc,
+              itemId: m.message_id,
+              ordinal: null,
+              timestamp: msgCreated || r.requestedAt || null,
+              runId: r.runId,
+              runOrdinal: r.ordinal,
+              runStatus: r.status,
+              source: "cancelled_run_message",
+              deliveryNote: "[cancelled-run user message] queued then cancelled before entering turn_items",
+              freshContext: Boolean(r.freshContext),
+              agent: agentTag,
+              text: cls.cleanText,
+              citations,
+              attachedContexts: [],
+              precedingAssistant: null,
+            });
+          }
+          if (acceptedForRun.length > 0) {
+            inRangeRunIds.add(r.runId);
+            const runStats = getOrInitRunStats(r);
+            if (runStats && runStats.triggerKind === "unknown") {
+              runStats.triggerKind = "human";
+              runStats.triggerLocation = acceptedForRun[0].location;
+              runStats.triggerItemId = acceptedForRun[0].itemId;
+              runStats.triggerOrdinal = null;
+            }
+            recoveredInputs.push(...acceptedForRun);
+          }
+        }
+        if (recoveredInputs.length > 0) {
+          for (const rec of recoveredInputs) {
+            const insertAt = humanInputs.findIndex(
+              (h) => typeof h.runOrdinal === "number" && h.runOrdinal > rec.runOrdinal
+            );
+            if (insertAt === -1) humanInputs.push(rec);
+            else humanInputs.splice(insertAt, 0, rec);
+          }
+          humanInputs.forEach((h, idx) => {
+            h.index = idx + 1;
+          });
+        }
+      }
+    }
+
     for (const tr of scheduledTriggers) {
       const rs = tr.runId ? runStatsMap.get(tr.runId) : null;
       tr.runStatus = rs?.status || null;
@@ -1683,7 +1871,7 @@ export function analyzeT3Thread(dbPath, rawThreadId, opts = {}) {
         if (
           rs.status === "failed" ||
           rs.status === "interrupted" ||
-          rs.status === "canceled" ||
+          isCancelledStatus(rs.status) ||
           rs.errorOrAbortCount > 0
         ) {
           failedRuns++;
@@ -1734,7 +1922,7 @@ export function analyzeT3Thread(dbPath, rawThreadId, opts = {}) {
         if (
           st === "failed" ||
           st === "interrupted" ||
-          st === "canceled" ||
+          isCancelledStatus(st) ||
           (rs && rs.errorOrAbortCount > 0)
         ) {
           failedOrInterruptedRuns++;
@@ -3513,6 +3701,9 @@ function formatMarkdown(report) {
     lines.push(
       `### [${h.index}] ${h.location} (ordinal ${h.ordinal}, ${h.timestamp})${agentNote}${freshNote}${itemNote}`
     );
+    if (h.deliveryNote) {
+      lines.push(`> ${h.deliveryNote}`);
+    }
     if (h.precedingAssistant) {
       lines.push(
         `> Preceding Assistant (${h.precedingAssistant.location}): ${h.precedingAssistant.preview.replace(

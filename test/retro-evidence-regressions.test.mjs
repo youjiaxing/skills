@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
-import { cleanupTempEvidenceFile, preflightT3Thread, collectSubagentEvidence } from '../skills/yjx-retro/scripts/extract-session-evidence.mjs';
+import { analyzeT3Thread, cleanupTempEvidenceFile, preflightT3Thread, collectSubagentEvidence } from '../skills/yjx-retro/scripts/extract-session-evidence.mjs';
 
 // Structural persistence fixtures; these do not evaluate model or prompt behavior.
 function fixture(t) {
@@ -21,7 +21,7 @@ function fixture(t) {
   `);
   const ts = '2020-01-02T00:00:00.000Z';
   const thread = id => db.prepare('INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,NULL,?)').run(id,id,'2020-01-01T00:00:00Z','{}');
-  const run = (id, n, status='completed') => db.prepare('INSERT INTO orchestration_v2_projection_runs VALUES (?,?,?,?,?,?,?,?)').run(id,'root',n,'codex','codex','pt',status,'{}');
+  const run = (id, n, status='completed') => db.prepare('INSERT INTO orchestration_v2_projection_runs (run_id,thread_id,ordinal,provider,provider_instance_id,provider_thread_id,status,payload_json) VALUES (?,?,?,?,?,?,?,?)').run(id,'root',n,'codex','codex','pt',status,'{}');
   const item = (id, owner, runId, ordinal, type, payload={}) => db.prepare('INSERT INTO orchestration_v2_projection_turn_items VALUES (?,?,?,?,?,?,?,?,?)').run(id,owner,runId,'pt',ordinal,type,'completed',ts,JSON.stringify({startedAt:ts,...payload}));
   thread('root');
   return {dir,dbPath,db,thread,run,item,ts};
@@ -105,4 +105,171 @@ test('cleanup canonicalizes actual temp aliases and preserves deletion restricti
     const fileLink=path.join(f.dir,'retro-link.md'); fs.symlinkSync(outsideFile,fileLink);
     assert.throws(()=>cleanupTempEvidenceFile(fileLink),/non-regular/);
   }
+});
+
+test('cancelled and canceled runs without turn_items surface user messages and count as cancelled', t => {
+  const f = fixture(t);
+  f.db.exec(`
+    CREATE TABLE orchestration_v2_projection_messages (
+      message_id TEXT PRIMARY KEY,
+      thread_id TEXT NOT NULL,
+      run_id TEXT,
+      role TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      payload_json TEXT NOT NULL
+    );
+  `);
+  f.db.prepare('ALTER TABLE orchestration_v2_projection_threads ADD COLUMN updated_at TEXT').run();
+  f.db.prepare('ALTER TABLE orchestration_v2_projection_provider_threads ADD COLUMN provider_instance_id TEXT').run();
+  f.db.prepare('ALTER TABLE orchestration_v2_projection_provider_threads ADD COLUMN driver TEXT').run();
+  f.db.prepare('ALTER TABLE orchestration_v2_projection_provider_threads ADD COLUMN first_run_ordinal INTEGER').run();
+  f.db.prepare('ALTER TABLE orchestration_v2_projection_provider_threads ADD COLUMN last_run_ordinal INTEGER').run();
+  f.run('r1', 1, 'completed');
+  f.run('r2', 2, 'cancelled');
+  f.run('r3', 3, 'canceled');
+  f.run('r4', 4, 'completed');
+  f.db.prepare('ALTER TABLE orchestration_v2_projection_runs ADD COLUMN requested_at TEXT').run();
+  f.db.prepare('ALTER TABLE orchestration_v2_projection_runs ADD COLUMN completed_at TEXT').run();
+  f.db.prepare('UPDATE orchestration_v2_projection_runs SET requested_at=?, completed_at=? WHERE run_id=?').run('2020-01-02T00:00:00.000Z', '2020-01-02T00:01:00.000Z', 'r1');
+  f.db.prepare('UPDATE orchestration_v2_projection_runs SET requested_at=?, completed_at=? WHERE run_id=?').run('2020-01-02T00:02:00.000Z', '2020-01-02T00:02:10.000Z', 'r2');
+  f.db.prepare('UPDATE orchestration_v2_projection_runs SET requested_at=?, completed_at=? WHERE run_id=?').run('2020-01-02T00:03:00.000Z', '2020-01-02T00:03:10.000Z', 'r3');
+  f.db.prepare('UPDATE orchestration_v2_projection_runs SET requested_at=?, completed_at=? WHERE run_id=?').run('2020-01-02T00:04:00.000Z', '2020-01-02T00:05:00.000Z', 'r4');
+  f.item('i1', 'root', 'r1', 1000001, 'user_message', { text: 'first message', startedAt: '2020-01-02T00:00:00.000Z' });
+  f.item('i4', 'root', 'r4', 4000001, 'user_message', { text: 'fourth message', startedAt: '2020-01-02T00:04:00.000Z' });
+  const insMsg = f.db.prepare('INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?)');
+  insMsg.run('m2', 'root', 'r2', 'user', '2020-01-02T00:02:00.000Z', '2020-01-02T00:02:00.000Z', JSON.stringify({ createdBy: 'user', text: 'queued british cancelled', createdAt: '2020-01-02T00:02:00.000Z', updatedAt: '2020-01-02T00:02:00.000Z' }));
+  insMsg.run('m3', 'root', 'r3', 'user', '2020-01-02T00:03:00.000Z', '2020-01-02T00:03:00.000Z', JSON.stringify({ createdBy: 'user', text: 'queued us canceled', createdAt: '2020-01-02T00:03:00.000Z', updatedAt: '2020-01-02T00:03:00.000Z' }));
+  const report = analyzeT3Thread(f.dbPath, 'root', {
+    sinceOrdinal: 1000001,
+    untilOrdinal: 3999999,
+    untilTime: '2020-01-02T00:03:30.000Z',
+  });
+  const texts = report.humanInputs.map((h) => h.text);
+  assert.deepEqual(texts, ['first message', 'queued british cancelled', 'queued us canceled']);
+  assert.equal(report.humanInputs[1].source, 'cancelled_run_message');
+  assert.match(report.humanInputs[1].deliveryNote, /cancelled-run user message/);
+  assert.equal(report.humanInputs[2].runStatus, 'canceled');
+  assert.equal(report.contextSegments[0].failedRuns, 0);
+  // Ensure cancelled and canceled runs also increment failedRuns when present in a context segment.
+  f.item('i2', 'root', 'r2', 2000001, 'assistant_message', { text: 'partial', startedAt: '2020-01-02T00:02:05.000Z' });
+  f.item('i3', 'root', 'r3', 3000001, 'assistant_message', { text: 'partial', startedAt: '2020-01-02T00:03:05.000Z' });
+  const report2 = analyzeT3Thread(f.dbPath, 'root', {
+    sinceOrdinal: 1000001,
+    untilOrdinal: 3999999,
+    untilTime: '2020-01-02T00:03:30.000Z',
+  });
+  assert.equal(report2.contextSegments[0].failedRuns, 2);
+  assert.equal(report2.humanInputs.filter((h) => h.source === 'cancelled_run_message').length, 0);
+});
+
+test('cancelled-run recovery enforces bounds intersection, filters non-human roles, and tolerates legacy message tables', t => {
+  const f = fixture(t);
+  f.db.exec(`
+    CREATE TABLE orchestration_v2_projection_messages (
+      message_id TEXT PRIMARY KEY,
+      thread_id TEXT NOT NULL,
+      run_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      payload_json TEXT NOT NULL
+    );
+  `);
+  f.db.prepare('ALTER TABLE orchestration_v2_projection_threads ADD COLUMN updated_at TEXT').run();
+  f.db.prepare('ALTER TABLE orchestration_v2_projection_provider_threads ADD COLUMN provider_instance_id TEXT').run();
+  f.db.prepare('ALTER TABLE orchestration_v2_projection_provider_threads ADD COLUMN driver TEXT').run();
+  f.db.prepare('ALTER TABLE orchestration_v2_projection_provider_threads ADD COLUMN first_run_ordinal INTEGER').run();
+  f.db.prepare('ALTER TABLE orchestration_v2_projection_provider_threads ADD COLUMN last_run_ordinal INTEGER').run();
+  f.run('r1', 1, 'completed');
+  f.run('r2', 2, 'cancelled');
+  f.run('r0', 0, 'cancelled');
+  f.run('r3', 3, 'cancelled');
+  f.run('r4', 4, 'cancelled');
+  f.run('r5', 5, 'completed');
+  f.db.prepare('ALTER TABLE orchestration_v2_projection_runs ADD COLUMN requested_at TEXT').run();
+  f.db.prepare('ALTER TABLE orchestration_v2_projection_runs ADD COLUMN completed_at TEXT').run();
+  f.item('i1', 'root', 'r1', 1000001, 'user_message', { text: 'kept', startedAt: '2020-01-02T00:05:00.000Z' });
+  const legacyReport = analyzeT3Thread(f.dbPath, 'root', { sinceOrdinal: 1000001, untilOrdinal: 2999999 });
+  assert.ok(legacyReport.historicalGaps.some((g) => g.reason.includes('messages-table-schema-incompatible')));
+  assert.deepEqual(legacyReport.humanInputs.map((h) => h.text), ['kept']);
+
+  f.db.prepare('ALTER TABLE orchestration_v2_projection_messages ADD COLUMN role TEXT').run();
+  f.db.prepare('UPDATE orchestration_v2_projection_runs SET requested_at=? WHERE run_id=?').run('2020-01-02T00:01:00.000Z', 'r0');
+  f.db.prepare('UPDATE orchestration_v2_projection_runs SET requested_at=? WHERE run_id=?').run('2020-01-02T00:06:00.000Z', 'r2');
+  f.db.prepare('UPDATE orchestration_v2_projection_runs SET requested_at=? WHERE run_id=?').run('2020-01-02T00:07:00.000Z', 'r3');
+  f.db.prepare('UPDATE orchestration_v2_projection_runs SET requested_at=? WHERE run_id=?').run('2020-01-02T00:08:00.000Z', 'r4');
+  const ins = f.db.prepare('INSERT INTO orchestration_v2_projection_messages (message_id,thread_id,run_id,role,created_at,updated_at,payload_json) VALUES (?,?,?,?,?,?,?)');
+  // Earlier than first item (should still be recovered when no sinceTime is passed and ordinal >= sinceOrdinal).
+  ins.run('m0', 'root', 'r0', 'user', '2020-01-02T00:01:00.000Z', '2020-01-02T00:01:00.000Z', JSON.stringify({ createdBy: 'user', text: 'early cancelled', createdAt: '2020-01-02T00:01:00.000Z', updatedAt: '2020-01-02T00:01:00.000Z' }));
+  // Agent relay and system-created user-role payloads must be excluded.
+  ins.run('m2_relay', 'root', 'r2', 'user', '2020-01-02T00:06:00.000Z', '2020-01-02T00:06:00.000Z', JSON.stringify({ createdBy: 'agent', creationSource: 'relay', text: 'relay note', createdAt: '2020-01-02T00:06:00.000Z' }));
+  ins.run('m2_nocreator', 'root', 'r2', 'user', '2020-01-02T00:06:01.000Z', '2020-01-02T00:06:01.000Z', JSON.stringify({ text: 'unknown creator', createdAt: '2020-01-02T00:06:01.000Z', updatedAt: '2020-01-02T00:06:01.000Z' }));
+  ins.run('scheduled-task-message:task-1:1577923562000:scheduled', 'root', 'r2', 'user', '2020-01-02T00:06:02.000Z', '2020-01-02T00:06:02.000Z', JSON.stringify({ createdBy: 'user', text: 'scheduled raw id', createdAt: '2020-01-02T00:06:02.000Z', updatedAt: '2020-01-02T00:06:02.000Z' }));
+  ins.run('m2_null', 'root', 'r2', 'user', '2020-01-02T00:06:03.000Z', '2020-01-02T00:06:03.000Z', 'null');
+  ins.run('m2_noupdated', 'root', 'r2', 'user', '2020-01-02T00:06:04.000Z', '', JSON.stringify({ createdBy: 'user', text: 'missing updatedAt', createdAt: '2020-01-02T00:06:04.000Z' }));
+  ins.run('m2_human', 'root', 'r2', 'user', '2020-01-02T00:06:05.000Z', '2020-01-02T00:06:05.000Z', JSON.stringify({ createdBy: 'user', text: 'real human queued', createdAt: '2020-01-02T00:06:05.000Z', updatedAt: '2020-01-02T00:06:05.000Z' }));
+  // Column updated_at after untilTime even when payload.updatedAt precedes cutoff: must record gap and not leak run into inRangeRunIds.
+  ins.run('m3_late', 'root', 'r3', 'user', '2020-01-02T00:07:00.000Z', '2020-01-02T00:10:00.000Z', JSON.stringify({ createdBy: 'user', text: 'mutated late', createdAt: '2020-01-02T00:07:00.000Z', updatedAt: '2020-01-02T00:07:30.000Z' }));
+  // Beyond untilOrdinal (4000000 > 3999999): must be excluded even though timestamp is inside untilTime.
+  ins.run('m4_out', 'root', 'r4', 'user', '2020-01-02T00:08:00.000Z', '2020-01-02T00:08:00.000Z', JSON.stringify({ createdBy: 'user', text: 'outside ordinal', createdAt: '2020-01-02T00:08:00.000Z', updatedAt: '2020-01-02T00:08:00.000Z' }));
+
+  const report = analyzeT3Thread(f.dbPath, 'root', {
+    sinceOrdinal: 0,
+    untilOrdinal: 3999999,
+    untilTime: '2020-01-02T00:09:00.000Z',
+  });
+  assert.deepEqual(report.humanInputs.map((h) => h.text), ['early cancelled', 'kept', 'real human queued']);
+  assert.equal(report.inRangeRunIds.includes('r3'), false);
+  assert.equal(report.inRangeRunIds.includes('r4'), false);
+  assert.ok(report.historicalGaps.some((g) => g.itemId === 'm2_null' && g.reason.includes('payload-invalid')));
+  assert.ok(report.historicalGaps.some((g) => g.itemId === 'm2_noupdated' && g.reason.includes('updated-timestamp-missing')));
+  assert.ok(report.historicalGaps.some((g) => g.itemId === 'm3_late' && g.reason.includes('updated-after-cutoff')));
+
+  // Inverted ordinal bounds must return no recovered cancelled-run messages.
+  const inverted = analyzeT3Thread(f.dbPath, 'root', {
+    sinceOrdinal: 2999999,
+    untilOrdinal: 2000000,
+  });
+  assert.equal(inverted.humanInputs.filter((h) => h.source === 'cancelled_run_message').length, 0);
+});
+
+test('cancelled-run insertion preserves non-monotonic turn_item projection order', t => {
+  const f = fixture(t);
+  f.db.exec(`
+    CREATE TABLE orchestration_v2_projection_messages (
+      message_id TEXT PRIMARY KEY,
+      thread_id TEXT NOT NULL,
+      run_id TEXT,
+      role TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      payload_json TEXT NOT NULL
+    );
+    CREATE TABLE orchestration_v2_turn_item_positions (thread_id TEXT, turn_item_id TEXT, ordinal INTEGER);
+  `);
+  f.db.prepare('ALTER TABLE orchestration_v2_projection_threads ADD COLUMN updated_at TEXT').run();
+  f.db.prepare('ALTER TABLE orchestration_v2_projection_provider_threads ADD COLUMN provider_instance_id TEXT').run();
+  f.db.prepare('ALTER TABLE orchestration_v2_projection_provider_threads ADD COLUMN driver TEXT').run();
+  f.db.prepare('ALTER TABLE orchestration_v2_projection_provider_threads ADD COLUMN first_run_ordinal INTEGER').run();
+  f.db.prepare('ALTER TABLE orchestration_v2_projection_provider_threads ADD COLUMN last_run_ordinal INTEGER').run();
+  f.db.prepare('ALTER TABLE orchestration_v2_projection_runs ADD COLUMN requested_at TEXT').run();
+  f.db.prepare('ALTER TABLE orchestration_v2_projection_runs ADD COLUMN completed_at TEXT').run();
+  f.run('r1', 1, 'completed');
+  f.run('r2', 2, 'cancelled');
+  f.run('r5', 5, 'completed');
+  f.db.prepare('UPDATE orchestration_v2_projection_runs SET requested_at=? WHERE run_id=?').run('2020-01-02T00:06:00.000Z', 'r2');
+  f.item('i1', 'root', 'r1', 1000001, 'user_message', { text: 'kept', startedAt: '2020-01-02T00:05:00.000Z' });
+  f.item('i5', 'root', 'r5', 5000001, 'user_message', { text: 'proj-first-r5', startedAt: '2020-01-02T00:05:30.000Z' });
+  f.db.prepare('INSERT INTO orchestration_v2_turn_item_positions VALUES (?,?,?)').run('root', 'i5', 1);
+  f.db.prepare('INSERT INTO orchestration_v2_turn_item_positions VALUES (?,?,?)').run('root', 'i1', 2);
+  f.db.prepare('INSERT INTO orchestration_v2_projection_messages VALUES (?,?,?,?,?,?,?)').run(
+    'm2', 'root', 'r2', 'user', '2020-01-02T00:06:00.000Z', '2020-01-02T00:06:00.000Z',
+    JSON.stringify({ createdBy: 'user', text: 'queued-r2', createdAt: '2020-01-02T00:06:00.000Z', updatedAt: '2020-01-02T00:06:00.000Z' })
+  );
+  const ordered = analyzeT3Thread(f.dbPath, 'root', {
+    sinceOrdinal: 1000001,
+    untilOrdinal: 5999999,
+    untilTime: '2020-01-02T00:09:00.000Z',
+  });
+  assert.deepEqual(ordered.humanInputs.map((h) => h.text), ['queued-r2', 'proj-first-r5', 'kept']);
 });
