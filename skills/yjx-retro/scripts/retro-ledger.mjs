@@ -441,6 +441,78 @@ function updateProjectIndex(stateDir, project) {
   }
 }
 
+const observationStates = ["issue", "pending", "waiting", "verified"];
+
+// Separate from decisions: older clients rewrite their ledgers using only known fields.
+function validateObservation(row, scope) {
+  const fields = ["mechanism", "revision", "scene", "status", "at", "summary", "next"];
+  if (scope === "project") fields.push("evidence");
+  if (!row || typeof row !== "object" || Object.keys(row).some(k => !fields.includes(k))) {
+    throw Error("Unexpected observation fields");
+  }
+  for (const k of ["mechanism", "revision", "scene"]) {
+    if (typeof row[k] !== "string" || !/^[\p{L}\d_.:-]{1,96}$/u.test(row[k])) throw Error("Invalid " + k);
+  }
+  if (!observationStates.includes(row.status) || typeof row.at !== "string" ||
+      !Number.isFinite(Date.parse(row.at)) || new Date(row.at).toISOString() !== row.at) {
+    throw Error("Invalid observation state or evidence timestamp");
+  }
+  for (const k of ["summary", "next"]) {
+    if (typeof row[k] !== "string" || !row[k].trim() || row[k].length > 200 ||
+        /[\\/\r\n]|@|(?:token|password|secret)\s*[:=]/i.test(row[k])) throw Error("Use short, sanitized " + k);
+  }
+  if (row.evidence !== undefined && (typeof row.evidence !== "string" ||
+      !/^[\w.:#-]{1,180}$/.test(row.evidence))) throw Error("Invalid local evidence locator");
+}
+
+export function observations({ stateDir, scope, cwd, pendingOnly, patternKey }, input) {
+  if (!["project", "global"].includes(scope)) throw Error("Specify global or project scope");
+  if (scope === "project" && (!cwd || !path.isAbsolute(cwd) || !fs.statSync(cwd).isDirectory())) {
+    throw Error("Specify confirmed evidence project --cwd");
+  }
+  const owner = scope === "global" ? "global" : resolveProjectIdentity(cwd).projectKey;
+  const dir = path.join(getStateDir(stateDir), "observations");
+  const file = path.join(dir, owner + ".json");
+  const lock = file + ".lock";
+  const writing = input !== undefined;
+  if (writing) {
+    validateObservation(input, scope);
+    fs.mkdirSync(dir, { recursive: true });
+    acquireLock(lock);
+  }
+  try {
+    const data = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { owner, version: 1, rows: [] };
+    if (data.version !== 1 || data.owner !== owner || !Array.isArray(data.rows)) throw Error("Invalid observation store");
+    const keys = new Map();
+    for (const row of data.rows) {
+      validateObservation(row, scope);
+      const key = JSON.stringify([row.mechanism, row.scene]);
+      if (keys.has(key)) throw Error("Duplicate observation");
+      keys.set(key, row);
+    }
+    if (!writing) {
+      return data.rows.filter(r => (!pendingOnly || r.status !== "verified") &&
+        (!patternKey || r.mechanism === patternKey)).sort((a,b) =>
+        observationStates.indexOf(a.status) - observationStates.indexOf(b.status) || b.at.localeCompare(a.at));
+    }
+    const old = keys.get(JSON.stringify([input.mechanism, input.scene]));
+    if (old) {
+      if (input.at < old.at) return { result: "older" };
+      if (input.at === old.at) {
+        return { result: Object.keys({...old, ...input}).every(k => old[k] === input[k]) ? "duplicate" : "conflict" };
+      }
+      if (input.revision === old.revision && input.status === "waiting") return { result: "unchanged" };
+      data.rows[data.rows.indexOf(old)] = input;
+    } else {
+      data.rows.push(input);
+    }
+    writeAtomicJson(file, data);
+    return { result: "saved" };
+  } finally {
+    if (writing) fs.rmSync(lock, { force: true });
+  }
+}
+
 /**
  * Enforce TTL expiry and per-scope hard LRU caps so ledgers stay bounded
  * without any background cron daemon.
@@ -1245,6 +1317,8 @@ function printHelp(command = null) {
   console.log(`Usage: retro-ledger.mjs <command> [options]
 
 Commands:
+  observations       List tracking summaries (--scope global|project, --pending-only, --pattern-key)
+  observe            Upsert one sanitized JSON observation from stdin; project requires --cwd
   project-id         Resolve projectKey/root/remote for --cwd
   query              Query followThrough, ready/active candidates, and rejected fingerprints
   record-candidate   Idempotently record/increment a weak-signal candidate
@@ -1282,6 +1356,11 @@ function main() {
     return;
   }
 
+  if (command === "observations" || command === "observe") {
+    const row = command === "observe" ? JSON.parse(fs.readFileSync(0, "utf8").replace(/^\uFEFF/, "")) : undefined;
+    console.log(JSON.stringify(observations(opts, row)));
+    return;
+  }
   let output;
   if (command === "project-id") {
     output = resolveProjectIdentity(opts.cwd || process.cwd());

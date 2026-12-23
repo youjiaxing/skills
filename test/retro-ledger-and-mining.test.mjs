@@ -10,11 +10,12 @@ import { fileURLToPath } from "node:url";
 import {
   compactLedgerInPlace,
   markFollowThrough,
+  observations,
   queryLedger,
   recordCandidate,
   recordDecision,
 } from "../skills/yjx-retro/scripts/retro-ledger.mjs";
-import { mineSessions } from "../skills/yjx-retro-sessions/scripts/mine-sessions.mjs";
+import { mineSessions, selectReviewSamples } from "../skills/yjx-retro-sessions/scripts/mine-sessions.mjs";
 import { runHealthCheck } from "../skills/yjx-retro-sessions/scripts/health-check.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -636,6 +637,8 @@ test("mine-sessions 基于 T3 nativeThreadRef 对 Codex/Claude 去重，过滤�
     "t-retro", "p1", "Retro", "codex", nowIso, nowIso, "{}"
   );
   addItem.run("i5", "t-retro", "r1", 1, "user_message", "completed", nowIso, JSON.stringify({ text: "$yjx-retro" }));
+  addItem.run("read", "t-main", "r3", 11, "dynamic_tool", "completed", nowIso,
+    JSON.stringify({toolName: "Read", input: {file_path: "example.mjs"}}));
   db.close();
 
   // Duplicate Codex JSONL already in T3 -> deduped
@@ -676,14 +679,24 @@ test("mine-sessions 基于 T3 nativeThreadRef 对 Codex/Claude 去重，过滤�
     JSON.stringify({ type: "user", sessionId: "claude-sub", isSidechain: true, timestamp: nowIso, message: { role: "user", content: "subagent" } })
   );
 
+  const byTool = mineSessions({
+    days: 14, t3DbPath: dbPath, codexDir, claudeDir, signals: ["example.mjs"],
+    nowMs: Date.parse("2026-11-20T12:00:00.000Z"),
+  });
+  assert.equal(byTool.reviewSamples.find(s => s.sessionId === "t-main").hints.call, "read");
   const res = mineSessions({
     days: 14,
     t3DbPath: dbPath,
+    scenes: ["verify tests"], signals: ["npm run check-all"],
     codexDir,
     claudeDir,
     nowMs: Date.parse("2026-11-20T12:00:00.000Z"),
   });
 
+  const picks = Object.fromEntries(res.reviewSamples.map(r => [r.sessionId, r]));
+  assert.equal(picks["codex-solo"].group, "scene-only");
+  assert.deepEqual(picks["t-main"].hints, {scene: "i1", call: "i2", result: nowIso});
+  assert.deepEqual(picks["claude-solo"].hints, {call: "tu1", result: nowIso});
   assert.equal(res.counts.totalKept, 3);
   assert.equal(res.counts.t3Kept, 1);
   assert.equal(res.counts.codexKept, 1);
@@ -724,6 +737,8 @@ test("mine-sessions 按事件截取跨窗口的 CLI 日志，完整统计会话�
   await writeFile(path.join(codexDir, "large.jsonl"), records([
     { type: "session_meta", timestamp: before, payload: { id: "solo", cwd: "/repo" } },
     message(before, "$old-skill"), failure(before),
+    {timestamp: since, type: "response_item", payload: {type: "custom_tool_call", name: "apply_patch", call_id: "patch"}},
+    {timestamp: until, type: "response_item", payload: {type: "custom_tool_call_output", call_id: "patch"}},
     message(since, "重新检查跨块".repeat(30000)), failure(until),
     message(after, "$future-skill"), failure(after),
   ]));
@@ -742,7 +757,8 @@ test("mine-sessions 按事件截取跨窗口的 CLI 日志，完整统计会话�
     { type: "user", timestamp: before, message: { content: "old request" } },
     { type: "user", timestamp: since, isCompactSummary: true, message: { content: "summary" } },
   ]));
-  const result = mineSessions({ since, until, codexDir, claudeDir, t3DbPath: null });
+  const result = mineSessions({ since, until, codexDir, claudeDir, t3DbPath: null, signals: ["apply_patch"] });
+  assert.deepEqual(result.reviewSamples.find(s => s.sessionId === "solo").hints, {call: "patch", result: until});
   assert.equal(result.counts.totalKept, 10);
   assert.equal(result.topFrictionSessions.length, 10);
   for (const session of result.topFrictionSessions) assert.equal(session.corrections, 1);
@@ -810,4 +826,55 @@ test("health-check 覆盖 references/*.md 断链、同/跨文件 GFM 标题锚�
       "skills/demo-skill/references/guide.md:dead_link",
     ]
   );
+});
+
+test("mixed selection includes low-friction contrasts before cutoff without doubling the budget", () => {
+  const row = (sessionId, frictionScore, hints = {}) => ({
+    sessionId, source: "t3", frictionScore, hints, humanTurns: 1, updatedAt: "2026-01-01",
+  });
+  const busy = Array.from({length: 16}, (_, i) => row(String(i), 100 - i));
+  const sample = selectReviewSamples([...busy, busy[0], row("short", 0),
+    row("scene", 0, {scene: "s"}), row("used", 0, {call: "c", result: "r"})], 10);
+  assert.equal(new Set(sample.map(s => s.sessionId)).size, 10);
+  assert.deepEqual(sample.slice(0,4).map(s => s.sessionId), ["0","scene","used","short"]);
+  assert.deepEqual(selectReviewSamples([], 10), []);
+});
+
+test("observations isolate projects, survive old ledger writes and reject stale evidence", async t => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "retro-observe-"));
+  t.after(() => rm(stateDir, {recursive: true, force: true}));
+  const global = {stateDir, scope: "global"};
+  const a = {stateDir, scope: "project", cwd: path.join(stateDir, "a")};
+  const b = {...a, cwd: path.join(stateDir, "b")};
+  await mkdir(a.cwd);
+  await mkdir(b.cwd);
+  const row = {mechanism: "skill:example", scene: "cli", revision: "v1",
+    at: "2026-01-01T00:00:00.000Z", status: "waiting", summary: "暂无机会", next: "复查"};
+  const write = patch => observations(global, {...row, ...patch}).result;
+  assert.equal(write({}), "saved");
+  assert.equal(write({}), "duplicate");
+  assert.equal(write({status: "issue"}), "conflict");
+  const at = "2026-02-01T00:00:00.000Z";
+  assert.equal(write({at, status: "verified", summary: "已核实"}), "saved");
+  assert.equal(write({}), "older");
+  const later = "2026-03-01T00:00:00.000Z";
+  assert.equal(write({at: later}), "unchanged");
+  assert.deepEqual(observations({...global, pendingOnly: true}), []);
+  assert.equal(write({at: later, revision: "v2"}), "saved");
+  const local = {...row, evidence: "t3:id:item"};
+  assert.throws(() => observations(global, local));
+  assert.throws(() => observations({...a, cwd: undefined}, local));
+  assert.throws(() => write({summary: "https://secret"}));
+  observations(a, local);
+  assert.deepEqual(observations(b), []);
+  assert.deepEqual(observations(a), [local]);
+  assert.equal(observations(global).length, 1);
+  const cli = ["--scope", "global", "--state-dir", stateDir];
+  const run = (cmd, input) => JSON.parse(execFileSync(process.execPath, [ledgerCliPath, cmd, ...cli],
+    {encoding: "utf8", input: JSON.stringify(input)}));
+  const updated = {...row, scene: "other"};
+  assert.equal(run("observe", updated).result, "saved");
+  recordDecision({...global, decision: "deferred", patternKey: "old", summary: "legacy", target: "test"});
+  assert.equal(run("observations").length, 2);
+  assert.equal(queryLedger(global).deferredItems.length, 1);
 });

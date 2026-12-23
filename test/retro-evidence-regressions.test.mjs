@@ -273,3 +273,24 @@ test('cancelled-run insertion preserves non-monotonic turn_item projection order
   });
   assert.deepEqual(ordered.humanInputs.map((h) => h.text), ['queued-r2', 'proj-first-r5', 'kept']);
 });
+
+test('T3 preflight keeps incidental references outside the invocation range', t => {
+  const f = fixture(t);
+  f.run('r1', 1); f.run('r2', 2); f.run('r3', 3);
+  f.item('reset', 'root', 'r1', 10, 'compaction');
+  f.item('reference', 'root', 'r2', 20, 'user_message',
+    {text: '$yjx-grill 我平时实际上会使用 yjx-retro 和 yjx-retro-sessions skill 进行复盘'});
+  f.item('command', 'root', 'r3', 30, 'user_message', {text: '/yjx-retro'});
+  for (const options of [{}, {untilOrdinal: 29}]) {
+    const result = preflightT3Thread(f.dbPath, 'root', options);
+    assert.equal(result.rangeStartOrdinal, null);
+    assert.equal(result.route, 'full');
+    assert.deepEqual(result.retroMentions.map(m => m.ordinal), [20]);
+    assert.equal(result.currentRetro?.ordinal, options.untilOrdinal ? undefined : 30);
+  }
+  f.run('r4', 4);
+  f.item('inline', 'root', 'r4', 40, 'user_message', {text: '使用 $yjx-retro'});
+  const later = preflightT3Thread(f.dbPath, 'root');
+  assert.equal(later.currentRetro, null);
+  assert.equal(later.previousRetro.ordinal, 30);
+});

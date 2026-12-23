@@ -217,11 +217,36 @@ function extractNativeIdFromProviderThread(providerThreadId, payload) {
   return ids.filter(Boolean);
 }
 
+// Keep only locators, never command bodies. Matches suggest where to look, not use or success.
+function sampleHints({ signals = [], scenes = [] } = {}) {
+  const hints = {};
+  const matches = (value, words) => {
+    if (!words.length) return false;
+    const text = String(value || "").toLowerCase();
+    return words.some(word => text.includes(word.toLowerCase()));
+  };
+  return {
+    hints,
+    scene(text, id) {
+      if (scenes.length && !hints.scene) {
+        const task = stripSystemWrappers(text).replace(/<skill>[\s\S]*?<\/skill>/gi, "");
+        if (matches(task, scenes)) hints.scene = id;
+      }
+    },
+    call(text, id) {
+      if (!hints.call && id && matches(text, signals)) hints.call = id;
+    },
+    result(id, at) {
+      if (id && id === hints.call) hints.result = at;
+    },
+  };
+}
+
 /**
  * Scan T3 SQLite and also collect native provider session IDs so Codex/Claude CLI
  * duplicates of T3 sessions are skipped deterministically.
  */
-export function scanT3Database(dbPath, { sinceMs, untilMs, filterCwdKey }) {
+export function scanT3Database(dbPath, { sinceMs, untilMs, filterCwdKey, focus }) {
   const t3NativeIds = new Set();
   const sessions = [];
   let droppedNoise = 0;
@@ -281,7 +306,7 @@ export function scanT3Database(dbPath, { sinceMs, untilMs, filterCwdKey }) {
       if (!pathMatchesCwd(cwd, filterCwdKey)) continue;
 
       const items = itemsStmt.all(th.thread_id);
-      const summary = summarizeT3Thread(th, cwd, items, sinceMs, untilMs);
+      const summary = summarizeT3Thread(th, cwd, items, sinceMs, untilMs, focus);
       if (!summary) {
         droppedNoise++;
         continue;
@@ -294,9 +319,10 @@ export function scanT3Database(dbPath, { sinceMs, untilMs, filterCwdKey }) {
   return { t3NativeIds, sessions, droppedNoise, available: true };
 }
 
-function summarizeT3Thread(th, cwd, items, sinceMs, untilMs) {
+function summarizeT3Thread(th, cwd, items, sinceMs, untilMs, focus) {
   const history = promptHistory();
   const { userPrompts } = history;
+  const sample = sampleHints(focus);
   const skillsSet = new Set();
   const failedCmds = [];
   const scheduledRunIds = new Set();
@@ -328,10 +354,18 @@ function summarizeT3Thread(th, cwd, items, sinceMs, untilMs) {
       }
       const text = typeof p.text === "string" ? p.text : "";
       if (active) for (const s of extractSkillTagsAndTokens(text)) skillsSet.add(s);
+      if (active) sample.scene(text, item.turn_item_id);
       history.add(text, active);
     } else if (item.type === "command_execution" || item.type === "dynamic_tool") {
       if (String(item.turn_item_id || "").includes("workspace-preparation")) continue;
       totalTools++;
+      if (focus?.signals?.length) {
+        const input = typeof p.input === "string" ? p.input : JSON.stringify(p.input ?? {});
+        sample.call([p.toolName, p.command, input].join(" "), item.turn_item_id);
+      }
+      if (["completed", "failed", "error", "succeeded"].includes(item.status) || p.exitCode != null || p.exit_code != null) {
+        sample.result(item.turn_item_id, item.updated_at);
+      }
       const exitCode = p.exitCode ?? p.exit_code;
       const isErr =
         item.status === "failed" ||
@@ -362,6 +396,7 @@ function summarizeT3Thread(th, cwd, items, sinceMs, untilMs) {
     cwd,
     provider: th.default_provider || "t3",
     updatedAt: new Date(lastTsMs).toISOString(),
+    hints: sample.hints,
     humanTurns: userPrompts.length,
     totalTools,
     failedTools,
@@ -375,7 +410,7 @@ function summarizeT3Thread(th, cwd, items, sinceMs, untilMs) {
   };
 }
 
-function parseCodexSessionFile(filePath, { sinceMs, untilMs, filterCwdKey, t3NativeIds }) {
+function parseCodexSessionFile(filePath, { sinceMs, untilMs, filterCwdKey, t3NativeIds, focus }) {
   let stat;
   try {
     stat = fs.statSync(filePath);
@@ -387,6 +422,7 @@ function parseCodexSessionFile(filePath, { sinceMs, untilMs, filterCwdKey, t3Nat
   let meta = null;
   const history = promptHistory();
   const { userPrompts } = history;
+  const sample = sampleHints(focus);
   const skillsSet = new Set();
   const failedCmds = [];
   let totalTools = 0;
@@ -420,10 +456,17 @@ function parseCodexSessionFile(filePath, { sinceMs, untilMs, filterCwdKey, t3Nat
       if (text.includes("<skill>") && !stripSystemWrappers(text).replace(/<skill>[\s\S]*?<\/skill>/gi, "").trim()) {
         continue;
       }
+      if (active) sample.scene(text, obj.timestamp);
       history.add(text, active);
+    } else if (active && obj.type === "response_item" && obj.payload?.type === "custom_tool_call") {
+      sample.call(obj.payload.name + " " + obj.payload.input, obj.payload.call_id);
+    } else if (active && obj.type === "response_item" && obj.payload?.type === "custom_tool_call_output") {
+      sample.result(obj.payload.call_id, obj.timestamp);
     } else if (active && obj.type === "response_item" && obj.payload?.type === "function_call") {
       totalTools++;
+      sample.call(obj.payload.name + " " + obj.payload.arguments, obj.payload.call_id);
     } else if (active && obj.type === "response_item" && obj.payload?.type === "function_call_output") {
+      sample.result(obj.payload.call_id, obj.timestamp);
       const out = String(obj.payload.output || "");
       if (/Exit code:\s*[1-9]\d*|Process exited with code [1-9]\d*/i.test(out)) {
         failedTools++;
@@ -449,6 +492,7 @@ function parseCodexSessionFile(filePath, { sinceMs, untilMs, filterCwdKey, t3Nat
       cwd: meta.cwd || null,
       provider: "codex-cli",
       updatedAt: new Date(lastTsMs).toISOString(),
+      hints: sample.hints,
       humanTurns: userPrompts.length,
       totalTools,
       failedTools,
@@ -462,7 +506,7 @@ function parseCodexSessionFile(filePath, { sinceMs, untilMs, filterCwdKey, t3Nat
   };
 }
 
-function parseClaudeSessionFile(filePath, { sinceMs, untilMs, filterCwdKey, t3NativeIds }) {
+function parseClaudeSessionFile(filePath, { sinceMs, untilMs, filterCwdKey, t3NativeIds, focus }) {
   let stat;
   try {
     stat = fs.statSync(filePath);
@@ -477,6 +521,7 @@ function parseClaudeSessionFile(filePath, { sinceMs, untilMs, filterCwdKey, t3Na
   let lastTsMs = -Infinity;
   const history = promptHistory();
   const { userPrompts } = history;
+  const sample = sampleHints(focus);
   const skillsSet = new Set();
   const failedCmds = [];
   const toolCmdById = new Map();
@@ -498,14 +543,17 @@ function parseClaudeSessionFile(filePath, { sinceMs, untilMs, filterCwdKey, t3Na
       const content = obj.message.content;
       if (typeof content === "string" && !obj.isCompactSummary) {
         if (active) for (const s of extractSkillTagsAndTokens(content)) skillsSet.add(s);
+        if (active) sample.scene(content, obj.timestamp);
         history.add(content, active);
       } else if (Array.isArray(content)) {
         for (const block of content) {
+          if (active && block?.type === "tool_result") sample.result(block.tool_use_id, obj.timestamp);
           if (active && block?.type === "tool_result" && block.is_error) {
             failedTools++;
             const head = toolCmdById.get(block.tool_use_id);
             if (head) failedCmds.push(head);
           } else if (!obj.isCompactSummary && block?.type === "text" && block.text) {
+            if (active) sample.scene(block.text, obj.timestamp);
             history.add(block.text, active);
           }
         }
@@ -513,7 +561,10 @@ function parseClaudeSessionFile(filePath, { sinceMs, untilMs, filterCwdKey, t3Na
     } else if (obj.type === "assistant" && !obj.isSidechain && Array.isArray(obj.message?.content)) {
       for (const block of obj.message.content) {
         if (block?.type === "tool_use") {
-          if (active) totalTools++;
+          if (active) {
+            totalTools++;
+            sample.call([block.name, block.input?.command, block.input?.skill, block.input?.file_path].join(" "), block.id);
+          }
           if (active && block.name === "Skill" && block.input?.skill) {
             skillsSet.add(String(block.input.skill));
           }
@@ -548,6 +599,7 @@ function parseClaudeSessionFile(filePath, { sinceMs, untilMs, filterCwdKey, t3Na
       cwd,
       provider: "claude-cli",
       updatedAt: new Date(lastTsMs).toISOString(),
+      hints: sample.hints,
       humanTurns: userPrompts.length,
       totalTools,
       failedTools,
@@ -561,6 +613,39 @@ function parseClaudeSessionFile(filePath, { sinceMs, untilMs, filterCwdKey, t3Na
   };
 }
 
+export function selectReviewSamples(sessions, top) {
+  // Assign each session to one pool before applying the shared depth budget.
+  const pools = new Map();
+  for (const s of sessions) {
+    const { scene, call } = s.hints;
+    const group = scene && !call ? "scene-only" : call ? "call" : s.frictionScore === 0 ? "quiet" : "friction";
+    if (!pools.has(group)) pools.set(group, []);
+    pools.get(group).push(s);
+  }
+  for (const [name, pool] of pools) {
+    pool.sort((a, b) => name === "friction"
+      ? b.frictionScore - a.frictionScore || b.humanTurns - a.humanTurns
+      : Number(Boolean(b.hints.scene)) - Number(Boolean(a.hints.scene)) ||
+        Number(Boolean(b.hints.result)) - Number(Boolean(a.hints.result)) || b.updatedAt.localeCompare(a.updatedAt));
+  }
+  const selected = new Map();
+  for (let i = 0; selected.size < top && i < sessions.length; i++) {
+    let found = false;
+    for (const group of ["friction", "scene-only", "call", "quiet"]) {
+      const s = pools.get(group)?.[i];
+      if (!s) continue;
+      found = true;
+      const key = JSON.stringify([s.source, s.sessionId]);
+      if (!selected.has(key)) selected.set(key, {
+        source: s.source, sessionId: s.sessionId, group, hints: s.hints, updatedAt: s.updatedAt,
+      });
+      if (selected.size >= top) break;
+    }
+    if (!found) break;
+  }
+  return [...selected.values()];
+}
+
 export function mineSessions({
   days = 14,
   since = null,
@@ -568,6 +653,7 @@ export function mineSessions({
   cwd = null,
   sources = ["t3", "codex", "claude"],
   top = 10,
+  signals = [], scenes = [],
   t3DbPath = path.join(os.homedir(), ".t3", "userdata", "statev2.sqlite"),
   codexDir = path.join(os.homedir(), ".codex", "sessions"),
   claudeDir = path.join(os.homedir(), ".claude", "projects"),
@@ -580,7 +666,9 @@ export function mineSessions({
   const sourceSet = new Set(sources.map((s) => s.trim().toLowerCase()).filter(Boolean));
 
   // Always collect T3 native IDs when t3DbPath exists so CLI sources can dedupe against T3.
-  const t3Res = scanT3Database(t3DbPath, { sinceMs, untilMs, filterCwdKey });
+  if (!Number.isSafeInteger(top) || top < 1) throw Error("Invalid --top");
+  const focus = { signals, scenes };
+  const t3Res = scanT3Database(t3DbPath, { sinceMs, untilMs, filterCwdKey, focus });
   const t3NativeIds = t3Res.t3NativeIds;
 
   const stats = {
@@ -598,7 +686,7 @@ export function mineSessions({
   }
   if (sourceSet.has("codex")) {
     for (const file of walkJsonlFiles(codexDir)) {
-      const r = parseCodexSessionFile(file, { sinceMs, untilMs, filterCwdKey, t3NativeIds });
+      const r = parseCodexSessionFile(file, { sinceMs, untilMs, filterCwdKey, t3NativeIds, focus });
       if (r.status === "deduped_t3") stats.dedupedByT3++;
       else if (r.status === "noise") stats.droppedNoise++;
       else if (r.status === "kept") {
@@ -609,7 +697,7 @@ export function mineSessions({
   }
   if (sourceSet.has("claude")) {
     for (const file of walkJsonlFiles(claudeDir)) {
-      const r = parseClaudeSessionFile(file, { sinceMs, untilMs, filterCwdKey, t3NativeIds });
+      const r = parseClaudeSessionFile(file, { sinceMs, untilMs, filterCwdKey, t3NativeIds, focus });
       if (r.status === "deduped_t3") stats.dedupedByT3++;
       else if (r.status === "noise") stats.droppedNoise++;
       else if (r.status === "kept") {
@@ -656,6 +744,7 @@ export function mineSessions({
     .slice(0, 15)
     .map((v) => ({ command: v.command, count: v.count, sessionCount: v.sessions.size, sessions: [...v.sessions].slice(0, 8) }));
 
+  const reviewSamples = selectReviewSamples(allSessions, top);
   const topFrictionSessions = [...allSessions]
     .filter((s) => s.frictionScore > 0 || s.humanTurns >= 4)
     .sort((a, b) => b.frictionScore - a.frictionScore || b.humanTurns - a.humanTurns)
@@ -702,6 +791,7 @@ export function mineSessions({
       .map(([name, sessions]) => ({ name, sessions })),
     repeatedFailures,
     repeatedPhrases,
+    reviewSamples,
     topFrictionSessions,
   };
 }
@@ -721,6 +811,10 @@ function formatMarkdown(res) {
     lines.push(
       `- [${s.source}] \`${s.sessionId}\` (score=${s.frictionScore}, turns=${s.humanTurns}, fails=${s.failedTools}, corr=${s.corrections}, int=${s.interrupts}, errors=${s.errors}) — ${s.title}${s.cwd ? ` (\`${s.cwd}\`)` : ""}`
     );
+  }
+  lines.push("", "## Review candidates (shared budget, verify against source)");
+  for (const s of res.reviewSamples) {
+    lines.push("- [" + s.source + "] " + s.sessionId + " " + s.group + " " + JSON.stringify(s.hints));
   }
   lines.push("", `## Repeated Command Failures (${res.repeatedFailures.length})`);
   for (const f of res.repeatedFailures) {
@@ -746,7 +840,11 @@ function parseCliArgs(argv) {
     else if (a === "--until") opts.until = argv[++i];
     else if (a === "--cwd") opts.cwd = argv[++i];
     else if (a === "--sources") opts.sources = argv[++i].split(",");
-    else if (a === "--top") opts.top = Number(argv[++i]);
+    else if (a === "--signal" || a === "--scene") {
+      const term = argv[++i]?.trim();
+      if (!term || term.startsWith("--")) throw Error("Missing " + a + " term");
+      (opts[a === "--signal" ? "signals" : "scenes"] ??= []).push(term);
+    } else if (a === "--top") opts.top = Number(argv[++i]);
     else if (a === "--t3-db") opts.t3DbPath = argv[++i];
     else if (a === "--codex-dir") opts.codexDir = argv[++i];
     else if (a === "--claude-dir") opts.claudeDir = argv[++i];
@@ -760,7 +858,7 @@ function parseCliArgs(argv) {
 function main() {
   const opts = parseCliArgs(process.argv.slice(2));
   if (opts.help) {
-    console.log("Usage: mine-sessions.mjs [--days 14] [--cwd <dir>] [--sources t3,codex,claude] [--top 10] [--format md|json]");
+    console.log("Usage: mine-sessions.mjs [--days 14] [--cwd <dir>] [--sources t3,codex,claude] [--top 10] [--signal tool-fragment] [--scene task-fragment] [--format md|json]");
     return;
   }
   const res = mineSessions(opts);

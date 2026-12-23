@@ -993,14 +993,33 @@ test("preflightFiles 同时识别新名 yjx-retro 与历史名 yjx-retro-skill�
     human(6, "使用 $yjx-retro-sessions 扫描历史"),
     ev(7, "task_complete", {}),
     ev(8, "task_started", { turn_id: "t3" }),
-    human(9, "task B"),
+    human(9, "skills/yjx-retro/SKILL.md"),
     human(10, "$yjx-retro 再复盘一次"),
     skill(11, "yjx-retro"),
   ]);
   const pre = await preflightFiles([file]);
   assert.equal(pre.retroInvocations.length, 3);
+  assert.deepEqual(pre.retroMentions.map(m => m.ordinal), [9]);
   assert.equal(pre.previousRetro.ordinal, 3);
   assert.equal(pre.rangeStartOrdinal, 3);
+  const mixed = await writeSession(t, [
+    meta(0),
+    ev(1, "task_started", { turn_id: "a" }),
+    skill(2, "yjx-retro"),
+    human(3, "skills/yjx-retro/SKILL.md"),
+    ev(4, "task_complete", {}),
+    ev(5, "task_started", { turn_id: "b" }),
+    human(6, "使用 $yjx-retro"),
+  ]);
+  const later = await preflightFiles([mixed]);
+  assert.equal(later.previousRetro.ordinal, 2);
+  assert.equal(later.currentRetro, null);
+  assert.deepEqual(later.retroMentions.map(m => m.ordinal), [3, 6]);
+  const sameTurn = await writeSession(t, [
+    meta(0), ev(1, "task_started", { turn_id: "a" }),
+    skill(2, "yjx-retro"), human(3, "skills/yjx-retro/SKILL.md"),
+  ]);
+  assert.equal((await preflightFiles([sameTurn])).currentRetro.ordinal, 2);
 });
 
 test("collectSubagentEvidence 聚合根线程已成功完成但未存 output 的只读工具，不刷屏 tool-result-unavailable", async (t) => {

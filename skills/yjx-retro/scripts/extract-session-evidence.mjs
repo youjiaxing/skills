@@ -97,7 +97,7 @@ Options:
   --relations-only        Discover T3 side chats, forks, ancestors, subagents and returns without reading branch bodies
   --relation-scope <scope> direct (default): root/ancestors and their neighbors; closure: recursively expand candidates
   --preflight             Read session metadata, structural relation summaries, compaction/handoff markers and retro invocations,
-                           then print the review range start and routing decision; each earlier invocation
+                           list inline mentions separately (retroMentions never set range boundaries). Each earlier invocation
                            carries runOutcomes (its run plus up to 3 following runs: status, tool count,
                            assistant output, last reply preview) for judging whether it delivered
   --supplement-rollout    For T3 SQLite threads, also inspect matching local Codex rollout-*.jsonl files
@@ -213,6 +213,7 @@ export async function preflightFiles(filePaths, opts = {}) {
   const compactions = [];
   const retroByOrdinal = new Map();
   const retroWithoutOrdinal = [];
+  const retroMentions = [];
   const subagentMarkers = [];
   let sessionMeta = null;
   let pendingHumanPreview = null;
@@ -316,7 +317,8 @@ export async function preflightFiles(filePaths, opts = {}) {
       ) {
         const rawText = extractContentText(payload.content);
         const cls = classifyUserMessage(rawText);
-        if (cls.kind === "skill_injection" && RETRO_SKILL_NAMES.has(cls.name)) {
+        const signal = retroSignal(cls);
+        if (cls.kind === "skill_injection" && signal === "command") {
           const inv = {
             location: `${tag}:L${lineNo}`,
             ordinal: ord,
@@ -332,7 +334,11 @@ export async function preflightFiles(filePaths, opts = {}) {
           if (currentTurn && currentTurn.userPreview === null) {
             currentTurn.userPreview = oneLine(cls.cleanText, 60);
           }
-          if (isRetroInvocationText(rawText)) {
+          if (signal === "mention") {
+            const mention = { location: `${tag}:L${lineNo}`, ordinal: ord, userPreview: pendingHumanPreview };
+            if (currentTurn) turnIndexByEntry.set(mention, currentTurn.index);
+            retroMentions.push(mention);
+          } else if (signal === "command") {
             const inv = {
               location: `${tag}:L${lineNo}`,
               ordinal: ord,
@@ -363,7 +369,11 @@ export async function preflightFiles(filePaths, opts = {}) {
   const retroInvocations = [...retroByOrdinal.values()].sort((a, b) => a.ordinal - b.ordinal);
   // One invocation can leave several candidates in the same turn (the `$skill` message plus the
   // injected <skill> body); all of them belong to the current call, never to a previous retro.
-  const lastCandidate = untilOrdinal === null ? retroInvocations[retroInvocations.length - 1] ?? null : null;
+  const latest = retroInvocations.at(-1);
+  const mention = retroMentions.at(-1);
+  const laterMention = mention && latest && mention.ordinal > latest.ordinal &&
+    (!turnIndexByEntry.has(latest) || turnIndexByEntry.get(mention) !== turnIndexByEntry.get(latest));
+  const lastCandidate = untilOrdinal === null && !laterMention ? latest ?? null : null;
   const lastTurnIndex = lastCandidate ? turnIndexByEntry.get(lastCandidate) : undefined;
   const isCurrentInvocation = (inv) =>
     Boolean(lastCandidate) &&
@@ -397,6 +407,7 @@ export async function preflightFiles(filePaths, opts = {}) {
     previousRetro,
     currentRetro,
     retroInvocations,
+    retroMentions,
     retroInvocationsWithoutOrdinal: retroWithoutOrdinal,
     rangeCompactions,
     compactions,
@@ -428,16 +439,15 @@ function safeJsonParse(raw, fallback = {}) {
   }
 }
 
-function isRetroInvocationText(text) {
-  if (!text || typeof text !== "string") return false;
-  const cls = classifyUserMessage(text);
-  if (cls.kind === "skill_injection" && RETRO_SKILL_NAMES.has(cls.name)) {
-    return true;
+// A name in prose is a lookup hint, never a reason to discard earlier evidence.
+function retroSignal(cls) {
+  if (cls.kind === "skill_injection" && RETRO_SKILL_NAMES.has(cls.name)) return "command";
+  if (cls.kind !== "human") return null;
+  const text = cls.cleanText;
+  if (/^(?:[$/]yjx-retro(?:-skill)?(?=$|\s|[，。,:：！!])|yjx-retro(?:-skill)?$)/i.test(text)) {
+    return "command";
   }
-  if (cls.kind === "human") {
-    return /(?:^|\s|\$|\/|\[)(?:yjx-retro-skill|yjx-retro)(?![\w-])/i.test(cls.cleanText);
-  }
-  return false;
+  return /(?:^|[^\w-])yjx-retro(?:-skill)?(?![\w-])/i.test(text) ? "mention" : null;
 }
 
 function decodeT3Citations(text) {
@@ -759,6 +769,7 @@ export function preflightT3Thread(dbPath, rawThreadId, opts = {}) {
     const compactions = [];
     const handoffs = [];
     const retroByOrdinal = new Map();
+    const retroMentions = [];
     const subagentMarkers = [];
     let activeRetroCandidate = null;
     const preRunStats = new Map();
@@ -845,8 +856,11 @@ export function preflightT3Thread(dbPath, rawThreadId, opts = {}) {
         activeRetroCandidate = null;
         const schedInfo = parseScheduledTaskMessage(item.turn_item_id, payload);
         const text = typeof payload.text === "string" ? payload.text : "";
-        if (!schedInfo && !isAgentRelayMessage(payload) && isRetroInvocationText(text) && ord !== null && !retroByOrdinal.has(ord)) {
-          const cls = classifyUserMessage(text);
+        const cls = classifyUserMessage(text);
+        const signal = !schedInfo && !isAgentRelayMessage(payload) ? retroSignal(cls) : null;
+        if (signal === "mention") {
+          retroMentions.push({ location: loc, ordinal: ord, runId: item.run_id, itemId: item.turn_item_id, userPreview: cls.cleanText.slice(0, 240) });
+        } else if (signal === "command" && ord !== null && !retroByOrdinal.has(ord)) {
           const clean = cls.kind === "human" ? cls.cleanText : text.trim();
           const entry = {
             location: loc,
@@ -888,8 +902,11 @@ export function preflightT3Thread(dbPath, rawThreadId, opts = {}) {
     const retroInvocations = [...retroByOrdinal.values()].sort((a, b) => a.ordinal - b.ordinal);
     // One invocation can leave several candidate messages in the same run (e.g. `$skill` plus its
     // arguments); all of them belong to the current call, never to a previous retro.
-    const lastCandidate =
-      untilOrdinal === null ? retroInvocations[retroInvocations.length - 1] ?? null : null;
+    const latest = retroInvocations.at(-1);
+    const mention = retroMentions.at(-1);
+    const laterMention = mention && latest && mention.ordinal > latest.ordinal &&
+      (!latest.runId || latest.runId !== mention.runId);
+    const lastCandidate = untilOrdinal === null && !laterMention ? latest ?? null : null;
     const isCurrentInvocation = (inv) =>
       Boolean(lastCandidate) &&
       (inv === lastCandidate || (Boolean(lastCandidate.runId) && inv.runId === lastCandidate.runId));
@@ -1026,6 +1043,7 @@ export function preflightT3Thread(dbPath, rawThreadId, opts = {}) {
       previousRetro,
       currentRetro,
       retroInvocations,
+      retroMentions,
       retroInvocationsWithoutOrdinal: [],
       rangeCompactions,
       compactions,

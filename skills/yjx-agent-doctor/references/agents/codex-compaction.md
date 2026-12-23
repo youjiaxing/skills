@@ -19,6 +19,12 @@ Codex CLI 0.177.4 已验证接受该配置。`v2` 在 Responses 请求中发送 
 
 配置语义参考 [官方配置说明](https://learn.chatgpt.com/docs/config-file/config-reference)；[0.174.0 协议定义](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/model-provider-info/src/capabilities.rs) 与 [能力选择](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/model-provider/src/capabilities.rs) 是当时交叉核对的源码依据，不将该版本默认值当作所有版本的常量。
 
+## 上下文归属与自动压缩
+
+1. 在 T3 中按运行轮次定位手动消息和压缩事件。若中间有定时任务，对照任务前后两次手动运行及定时运行的 `providerThreadId`，必要时核对各轮绑定的原生会话 ID。前后手动运行绑定相同、定时运行另有绑定，说明手动消息接回了原会话。仅凭同一窗口内的显示顺序或压缩提示无法判断上下文归属。
+2. 沿续接的会话查上一轮结束时的 `tokenUsage.usedTokens`，再核对两轮实际模型和窗口容量。当前轮可查原生日志的 `task_started.model_context_window`。若切换模型后窗口缩小到容不下原上下文，且本轮开始即压缩，可据此推断容量不足。窗口容量与自动压缩阈值可能不同，日志未明确触发原因时保留推断口径。
+3. 按下节用目标轮次读取压缩请求的 `input_tokens`，与上一轮用量交叉核对。两者统计的是不同请求，数值接近只能佐证，不能单独证明会话归属或触发原因。
+
 ## 读取一次压缩的用量
 
 从当前宿主发现技能目录，在目标所在本机运行 [只读脚本](../../scripts/codex-compaction-usage.py)：

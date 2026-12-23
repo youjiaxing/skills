@@ -1,6 +1,6 @@
 ---
 name: yjx-agent-doctor
-description: 诊断 Agent、CLI 及桌面宿主（如 T3 Code）的安装升级、MCP 接入、provider 异常（含内置能力下线与配置桥接）、远程连接故障及打包产物（app.asar）核查，或进行新环境预检；覆盖工具调用失败（`unsupported call`、`aborted`）与第三方兼容 API 问题，按会话授权给建议或修复。
+description: 诊断 Agent、CLI 及桌面宿主（如 T3 Code）的安装升级、MCP 接入、provider 异常（含内置能力下线与配置桥接）、Codex 自动压缩、T3 定时运行后的会话续接、远程连接故障及打包产物（app.asar）核查，或进行新环境预检；覆盖工具调用失败（`unsupported call`、`aborted`）与第三方兼容 API 问题，按会话授权给建议或修复。
 ---
 
 # Agent Doctor
