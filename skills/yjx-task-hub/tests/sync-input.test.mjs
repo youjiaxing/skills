@@ -9,6 +9,8 @@ import { Coordinator } from '../scripts/coordinator.mjs';
 import { adaptTasks } from '../scripts/adapt.mjs';
 import { mcpJson, prepareSyncInput } from '../scripts/sync-input.mjs';
 import { privateRoot, atomicJson, readJson } from '../scripts/storage.mjs';
+import { collectTb } from '../scripts/collect-tb.mjs';
+import { projectTaskPlans } from '../scripts/project-sync.mjs';
 
 const me = 'aaaaaaaaaaaaaaaaaaaaaaaa', id = 'bbbbbbbbbbbbbbbbbbbbbbbb', fresh = 'cccccccccccccccccccccccc';
 const second = 'dddddddddddddddddddddddd', parent = 'eeeeeeeeeeeeeeeeeeeeeeee';
@@ -50,6 +52,124 @@ function updateSchema(batch, update) {
   update(state.schema);
   batch.notion.schema = envelope({ ...body, text: `<data-source-state>${JSON.stringify(state)}</data-source-state>` });
 }
+
+function withProject(batch) {
+  const projectId = '66666666-6666-4666-8666-666666666666', source = 'collection://77777777-7777-4777-8777-777777777777', moduleSource = 'collection://88888888-8888-4888-8888-888888888888', moduleId = '99999999-9999-4999-8999-999999999999', taskPage = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const schema = Object.fromEntries(Object.entries({ 工单: 'title', 来源标识: 'text', 来源链接: 'url', TB状态: 'text', 负责人: 'text', 已完成: 'checkbox', 已归档: 'checkbox', 所属模块: 'relation' }).map(([k,type]) => [k,{type}]));
+  schema.所属模块.dataSourceUrl = moduleSource;
+  const row = { url: `https://app.notion.com/p/${taskPage}`, 工单: '事项', 来源标识: `TB:${fresh}`, 来源链接: `https://www.teambition.com/task/${fresh}`, TB状态: '进行中', 负责人: '示例甲', 已完成: '__NO__', 已归档: '__NO__', 所属模块: [`https://app.notion.com/p/${moduleId}`] };
+  batch.projectInventories = [{ projectId, request: { mode: 'rows', data_source_url: source, limit: 100 }, schema: envelope({text:`<data-source-state>${JSON.stringify({url:source,schema})}</data-source-state>`}), rows: envelope({results:[row],has_more:false}) }];
+  details(batch,[raw(),raw(fresh)]); discover(batch,[raw(),raw(fresh)]);
+  const bindings = { [projectId]: { resources: { source:{key:'tb-tasks-source',id:source}, modules:{key:'modules-source',id:moduleSource}, module:{key:'module:demo',id:moduleId}, task:{key:`tb:${fresh}`,id:taskPage} } } };
+  return {bindings,projectId,row};
+}
+
+function addModulePage(batch, bindings, seed = parent) {
+  const project=Object.values(bindings)[0], module=project.resources.module, source=project.resources.modules.id;
+  batch.projectInventories[0].modulePages=[envelope({text:`<page url="https://app.notion.com/p/${module.id}">\n<parent-data-source url="${source}" />\n<content>\n[TB父需求 Demo-1](https://www.teambition.com/task/${seed})\n</content>\n</page>`})];
+}
+
+test('new module tasks route by latest parent chain, reuse module relation and cannot enter personal intake', () => {
+  const batch=input(),{bindings}=withProject(batch);addModulePage(batch,bindings);
+  details(batch,[raw(),raw(fresh),raw(second,{parentTaskId:parent})]);discover(batch,[raw(),raw(fresh),raw(second,{parentTaskId:'111111111111111111111111'})]);
+  const planned=projectTaskPlans(batch,bindings,mcpJson);
+  assert.equal(planned.intakes.length,1);assert.equal(planned.decisions.length,0);
+  assert.equal(planned.intakes[0].key,`TB:${second}`);
+  assert.equal(planned.intakes[0].properties.所属模块.length,1);
+  assert.throws(()=>prepareSyncInput(batch,config,{},bindings),/项目新工单/);
+  assert.equal(projectTaskPlans(batch,bindings,mcpJson,{ignoredTaskIds:[second]}).intakes.length,0);
+  const watched=projectTaskPlans(batch,bindings,mcpJson,{watchedTasks:[second]});
+  assert.equal(watched.intakes.length,0);assert.equal(watched.decisions.length,1);
+});
+
+test('collector CLI executes through the installed junction rather than silently exiting', t => {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'yjx-collector-cli-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const dir=path.dirname(fileURLToPath(new URL('../scripts/collect-tb.mjs',import.meta.url))),link=path.join(root,'installed-skill');
+  fs.symlinkSync(dir,link,process.platform==='win32'?'junction':'dir');
+  assert.throws(()=>execFileSync(process.execPath,[path.join(link,'collect-tb.mjs')],{encoding:'utf8',stdio:['pipe','pipe','pipe']}),e=>e.status===1&&e.stderr.includes('--output'));
+});
+
+test('nested module ancestry is queried and unresolved or cyclic parent chains are not guessed', () => {
+  const batch=input(),{bindings}=withProject(batch);addModulePage(batch,bindings);
+  const intermediate='123456789012345678901234';
+  details(batch,[raw(),raw(fresh),raw(second,{parentTaskId:intermediate})]);discover(batch,[raw(),raw(fresh),raw(second)]);
+  let p=projectTaskPlans(batch,bindings,mcpJson);assert.equal(p.intakes.length,0);assert.equal(p.decisions.length,1);
+  batch.ancestorDetails=[{taskIds:[intermediate],response:rows([{taskId:intermediate,parentTaskId:parent}])}];
+  assert.equal(projectTaskPlans(batch,bindings,mcpJson).intakes.length,1);
+  batch.ancestorDetails=[{taskIds:[intermediate],response:rows([{taskId:intermediate,parentTaskId:intermediate}])}];
+  assert.equal(projectTaskPlans(batch,bindings,mcpJson).decisions.length,1);
+});
+
+test('collector obtains exact ancestor details for new tasks using persisted module anchors', async () => {
+  const batch=input(),{bindings}=withProject(batch);addModulePage(batch,bindings);
+  const intermediate='123456789012345678901234',queries=[];
+  const call=async(tool,args)=>{
+    if(tool==='user.me')return {userId:me,name:'示例甲'};
+    if(tool==='task.user-search')return {result:[raw(second,{parentTaskId:intermediate})],nextPageToken:''};
+    if(tool==='task.query'){queries.push(args.taskId);return {result:args.taskId.split(',').map(id=>id===intermediate?{taskId:id,parentTaskId:parent}:raw(id,{parentTaskId:id===second?intermediate:null}))};}
+    if(tool==='project.tfs-query')return {result:[{id:'active',name:'进行中'}]};
+    if(tool==='project.query')return {result:[{id:'demo-project',uniqueIdPrefix:'Demo'}]};
+    throw Error(tool);
+  };
+  const collected=await collectTb(batch,config,call,Date.now(),bindings);
+  assert.equal(collected.ancestorDetails.length,1);
+  assert.ok(queries.includes(intermediate));
+  assert.equal(projectTaskPlans(collected,bindings,mcpJson).intakes[0].key,`TB:${second}`);
+});
+
+test('project rows exclude linked tasks, require refreshed values, complete inventory and stable identities', () => {
+  const batch=input(), {bindings,row}=withProject(batch);
+  const result=prepareSyncInput(batch,config,{},bindings);
+  assert.equal(result.candidates.some(t=>t.id===fresh),false);
+  row.TB状态='旧状态'; batch.projectInventories[0].rows=envelope({results:[row],has_more:false}); assert.equal(projectTaskPlans(batch,bindings,mcpJson).changes.length,1);
+  assert.throws(()=>prepareSyncInput(batch,config,{},bindings),/项目工单有变化/);
+  row.TB状态='进行中';
+  batch.projectInventories[0].rows=envelope({results:[],has_more:false});
+  assert.throws(()=>prepareSyncInput(batch,config,{},bindings),/缺失/);
+  batch.projectInventories[0].rows=envelope({results:[{...row,url:`https://app.notion.com/p/${pageId}`}],has_more:false});
+  assert.throws(()=>prepareSyncInput(batch,config,{},bindings),/绑定不符/);
+});
+
+test('project dispatched unknown operations block attestation while personal refresh still proceeds', async t => {
+  const batch=input(), {bindings,projectId}=withProject(batch),{root,hub}=fixture(t);
+  atomicJson(root,'project-state.json',{version:1,projects:bindings,operations:{unknown:{opId:'unknown',projectId,phase:'dispatched'}}});
+  const result=await hub.handle(batch);
+  assert.equal(result.unchanged.length,1);
+  assert.equal(result.errors.some(e=>e.opId==='unknown'),true);
+  assert.equal(result.readyToAttest,false);
+  await assert.rejects(hub.handle(attest),/未完成/);
+});
+
+test('collector follows empty terminal page, strips identity secrets and queries tracked details', async () => {
+  const batch = input(), calls = [];
+  const call = async (tool, args) => {
+    calls.push([tool, args]);
+    if (tool === 'user.me') return { userId: me, name: '示例甲', accessCode: 'secret-sentinel' };
+    if (tool === 'task.user-search') return { result: args.pageToken ? [] : [raw()], nextPageToken: args.pageToken ? '' : 'next' };
+    if (tool === 'task.query') return { result: [raw()] };
+    if (tool === 'project.tfs-query') return { result: [{ id: 'active', name: '进行中' }] };
+    if (tool === 'project.query') return { result: [{ id: 'demo-project', uniqueIdPrefix: 'Demo' }] };
+    throw new Error('unexpected call');
+  };
+  const result = await collectTb(batch, config, call);
+  assert.equal(result.discovery.pages.length, 2);
+  assert.equal(JSON.stringify(result).includes('secret-sentinel'), false);
+  assert.equal(result.details[0].taskIds[0], id);
+  assert.doesNotThrow(() => prepareSyncInput(result, config, {}));
+  assert.equal(calls.filter(([tool]) => tool === 'task.user-search').length, 2);
+});
+
+test('collector fails closed on business errors, repeating pagination and missing detail', async () => {
+  for (const mode of ['business', 'repeat', 'missing']) {
+    const call = async (tool) => {
+      if (tool === 'user.me') return { userId: me, name: '示例甲' };
+      if (tool === 'task.user-search') return mode === 'business' ? { businessCode: 'invalid', result: [] } : { result: [], nextPageToken: mode === 'repeat' ? 'same' : '' };
+      return { result: [] };
+    };
+    await assert.rejects(collectTb(input(), config, call));
+  }
+});
 
 test('missing, duplicate or invalid short ID mappings block only the affected item', async t => {
   const { hub } = fixture(t);

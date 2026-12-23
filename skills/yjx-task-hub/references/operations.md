@@ -21,7 +21,23 @@ node <skill-dir>/scripts/hub.mjs stop --session <token>
 
 启动前先验证本轮所需 Notion MCP 与 TB CLI 已可调用；连接缺失时直接报告，不启动持锁会话。取得 token 后用 `try/finally` 或等价收尾保证成功、报错和等待用户时均执行 stop，再独立 status 确认锁释放；Agent 被强制取消时由 watchdog 兜底。旧轮次 `incomplete` 本身不阻断新轮次。新轮次先检查 pending，已有未知写入只跳过对应 key，其余事项继续；本轮有未决则记录 `incomplete` 并在当前会话报告 opId、目标和需要的对账证据。
 
-`init` 与 `request` 支持 `--file <json-path>` 直接按 UTF-8 读取本地 JSON 文件，也兼容从 `stdin` 读取。批量 `inventory`、`candidates` 或含长标题的请求优先写入仓外私有临时文件并通过 `--file` 传入，用后即删；不要把大段 JSON 或不可信任务正文直接拼进 shell 命令行，以免触发 Windows 命令行长度限制（`os error 206`）或转义损坏。需要从会话构造文件时使用可读的 UTF-8 JSON/单引号 here-string，不用 Base64 负载代替结构化输入。
+### 批量响应落盘
+
+`init` 与 `request` 支持 `--file <json-path>` 读取 UTF-8 JSON，也兼容从 `stdin` 读取。批量 Notion/TB 响应、`inventory`、`candidates` 和含任务正文的输入，先通过宿主文件写入工具或 Node REPL 的 `fs.writeFile` 保存到仓外私有临时文件，再调用 CLI；shell 命令只传文件路径和短参数，用后删除文件。文件构造完成后先读取并解析 JSON，成功后才调用收集器或协调器。
+
+Node REPL 中保留工具响应对象，按原始响应结构组装输入后写入：
+
+```javascript
+var fs = await import("node:fs/promises");
+var path = await import("node:path");
+var inputPath = path.join(nodeRepl.tmpDir, "task-hub-input.json");
+await fs.writeFile(inputPath, JSON.stringify(input), { encoding: "utf8", flag: "wx" });
+JSON.parse(await fs.readFile(inputPath, "utf8"));
+```
+
+`input` 是本轮真实响应组装的对象；文件名在本轮内唯一，已有文件先核对归属，不覆盖其他运行的数据。没有 Node REPL 时使用宿主直接写文件的能力。若两者均不可用，报告文件传输能力缺口并正常释放锁。
+
+Windows 的 shell 工具会把整个命令文本传给进程创建接口；即使使用 PowerShell 单引号 here-string、管道或 `Set-Content`，嵌入的大段 JSON 仍计入命令行长度，会在脚本执行前触发 `os error 206`。因此批量响应不得嵌入 shell 命令，也不改用 Base64 传递；here-string 仅用于短小脚本或控制请求。
 
 TB 完整同步优先把本轮 Notion MCP 与 TB CLI 响应写入私有临时 JSON 文件，用 `action:sync-plan` 一次准备完整清单、候选和计划；输入及摘要见[批量同步准备](sync-batch.md)。仅准备计划，不派发外部请求。批量入口当前接受未过滤、全字段且未截断的 Notion rows；超过 rows 容量或使用 view 时，沿用以下低层协议。
 

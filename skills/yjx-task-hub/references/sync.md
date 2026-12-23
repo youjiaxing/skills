@@ -4,6 +4,8 @@
 
 ## TB 读取入口
 
+已绑定项目内 `tb-tasks-source` 时，先按[模块关联工单同步](project-tb-sync.md)刷新项目工单，再提交个人完整同步；关联工单不重复收录到个人总清单。
+
 使用官方 Teambition CLI：先 `teambition auth status` 确认 `mcp2: yes`，再把参数写入私有临时 JSON 文件，执行 `teambition tools call <工具> --arguments-file <文件> --json`（Windows 用 `teambition.cmd`）。stdout 是业务响应本体；调用失败时退出码非零，stdout 为含 `category`、`message` 等字段的错误对象，不能当作空结果。本文工具名省略 `teambition.` 前缀：
 
 | 用途 | 工具 | 参数要点 |

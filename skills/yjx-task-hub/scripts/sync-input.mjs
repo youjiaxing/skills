@@ -1,5 +1,6 @@
 import { adaptTasks, blankToNull } from './adapt.mjs';
 import { candidateDisposition, candidateTasks, indexPages, normalizeExternalPage, normalizePageId, taskKey, validateTask } from './engine.mjs';
+import { projectTaskPlans } from './project-sync.mjs';
 
 const writableTypes = new Set(['title', 'text', 'rich_text', 'number', 'checkbox', 'select', 'multi_select', 'status', 'date', 'url', 'email', 'phone_number', 'people', 'relation', 'files']);
 const computedTypes = new Set(['formula', 'rollup', 'unique_id', 'created_time', 'last_edited_time', 'created_by', 'last_edited_by', 'button']);
@@ -57,7 +58,7 @@ function terminalPages(pages) {
   return tasks;
 }
 
-function notionInventory(notion, config) {
+export function notionInventory(notion, config) {
   const source = mcpJson(notion?.schema);
   let state;
   try { state = JSON.parse(source.text?.match(/<data-source-state>\s*([\s\S]*?)\s*<\/data-source-state>/)?.[1]); }
@@ -127,12 +128,16 @@ function identityInput(identity) {
   return identity;
 }
 
-export function prepareSyncInput(input, config, entries) {
+export function prepareSyncInput(input, config, entries, projectBindings = {}) {
   const identity = identityInput(input.identity);
   if (identity.userId !== config.tbUserId || typeof identity.name !== 'string' || !identity.name.trim()) throw new Error('TB 身份与绑定不符或姓名未核实');
   if (typeof input.autoCompleteOnTbEnd !== 'boolean' || input.autoCompleteOnTbEnd !== (config.autoCompleteOnTbEnd === true)) throw new Error('同步策略与配置不符');
   const inventory = notionInventory(input.notion, config);
   const index = indexPages(inventory.pages.map(normalizeExternalPage));
+  const projectTasks = projectTaskPlans(input, projectBindings, mcpJson, config);
+  if (projectTasks.intakes.length || projectTasks.decisions.length) throw new Error('项目新工单尚未完成收录或有归属待决，先处理项目计划');
+  if (projectTasks.changes.length) throw new Error('项目工单有变化，先按项目写入协议刷新并回读，再提交完整同步');
+  if (projectTasks.keys.some(key => index.has(key) || config.watchedTasks.includes(key.slice(3)))) throw new Error('项目工单与个人清单重复跟踪，先核对归属');
   if (input.discovery?.request?.roleTypes !== 'executor' || input.discovery.request.tql !== 'isDone = false AND isArchived = false') throw new Error('TB 发现查询范围不符');
   const discovered = terminalPages(input.discovery.pages).map(blankToNull);
   const readErrors = [];
@@ -144,6 +149,7 @@ export function prepareSyncInput(input, config, entries) {
   const candidates = [];
   const seen = new Set();
   for (const [discoveryIndex, raw] of discovered.entries()) {
+    if (projectTasks.keys.includes(`TB:${raw?.taskId}`)) continue;
     try {
       const task = { id: raw?.taskId, title: raw?.content, executorId: raw?.executorId, isDone: raw?.isDone, isArchived: raw?.isArchived, createdAt: raw?.created, updatedAt: raw?.updated };
       if (raw?.parentTaskId != null) task.parentId = raw.parentTaskId;

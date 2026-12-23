@@ -1,6 +1,9 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { readJson, atomicJson } from './storage.mjs';
+import { pageReadback } from './notion-readback.mjs';
+import { projectTaskPlans } from './project-sync.mjs';
+import { mcpJson } from './sync-input.mjs';
 
 const kinds = new Set(['page', 'database', 'data-source', 'view']);
 const own = (object, key) => Object.hasOwn(object, key);
@@ -84,7 +87,9 @@ export class ProjectCoordinator {
     if (index !== actualChain.length) throw new Error('读取的父链与项目范围不一致');
   }
   finish(op, input, acceptCurrent = false) {
-    const actual = input.readback;
+    const actual = input.readbackResponse
+      ? pageReadback(input.readbackResponse, { ancestors: input.readback?.ancestors ?? [] }, op.kind)
+      : input.readback;
     if (!actual || (op.kind === 'content' ? typeof actual.state !== 'string' : !record(actual.state))) throw new Error('回读状态类型不符，保持未决');
     if (!acceptCurrent && !isDeepStrictEqual(actual.state, op.expected)) throw new Error('回读内容与拟写结果不一致，保持未决');
     const resourceId = id(actual.id);
@@ -115,6 +120,7 @@ export class ProjectCoordinator {
   }
   async handle(input) {
     if (input.action === 'status') return projectStatus(this.root);
+    if (input.action === 'tb-sync-plan') return projectTaskPlans(input, this.state.projects, mcpJson, readJson(this.root, 'config.json', null) ?? {});
     if (input.action === 'bind') {
       this.requireAuthority(input);
       const projectId = id(input.projectId);
@@ -203,12 +209,17 @@ export class ProjectCoordinator {
         if (input.acceptCurrent !== true) throw new Error('采纳当前差异需用户明确确认，不能复用一般维护授权');
         return this.finish(op, input, true);
       }
-      if (input.outcome !== 'not-applied' || input.noEffectVerified !== true) throw new Error('未执行需明确无副作用证据');
+      if (!['not-applied', 'restored'].includes(input.outcome) || input.noEffectVerified !== true) throw new Error('未执行或已恢复需明确无副作用证据');
+      if (input.outcome === 'restored' && (op.kind === 'create' || input.restorationSucceeded !== true)) throw new Error('已恢复只支持更新且需恢复接口成功证据');
+      if (input.outcome === 'not-applied' && input.restorationSucceeded === true) throw new Error('已执行后恢复请使用 restored');
       if (op.kind !== 'create') {
-        this.verifyLocation(op.projectId, op.targetId, input.readback);
-        if (!isDeepStrictEqual(input.readback.state, op.before)) throw new Error('未执行的回读不等于原快照，需人工核对');
+        const actual = input.readbackResponse ? pageReadback(input.readbackResponse, { ancestors: input.readback?.ancestors ?? [] }, op.kind) : input.readback;
+        this.verifyLocation(op.projectId, op.targetId, actual);
+        if (!isDeepStrictEqual(actual.state, op.before)) throw new Error('未执行或恢复后的回读不等于原快照，需人工核对');
       }
-      const next = structuredClone(this.state); delete next.operations[op.opId]; this.save(next); return { resolved: true, outcome: 'not-applied' };
+      const next = structuredClone(this.state);
+      if (input.outcome === 'restored') next.receipts = [...next.receipts, { opId: op.opId, projectId: op.projectId, resourceId: op.targetId, kind: op.kind, outcome: 'restored', evidence: input.evidence, verifiedAt: new Date().toISOString() }].slice(-30);
+      delete next.operations[op.opId]; this.save(next); return { resolved: true, outcome: input.outcome };
     }
     throw new Error('未知项目操作');
   }

@@ -80,6 +80,10 @@ URL 属性指向本地文件时使用 `file:///` 加绝对路径；已有共享�
 
 ### 提交与恢复
 
+页面操作优先传 `readbackResponse`（本次 fetch 原始响应）和 `readback.ancestors`。协调器提取真实页面身份、直接父节点和属性/正文，忽略手填的 state/id/parentId。创建页面使用 `{title, properties, content}` 投影，提前核实默认值；实际多出的默认状态会阻止提交。数据库等其他资源仍使用既有核验投影。当前适配器仅支持无只读/计算字段、无需转义适配的页面，其他页面沿用已核验的低层快照。旧 readback 保留兼容，仍须来源于真实回读。
+
+已执行后恢复原状态使用 `resolve outcome:restored`，附 `requestSettled:true`、`restorationSucceeded:true`、`noEffectVerified:true`、恢复依据和回读。只支持更新，回读须等于 before，并单独保存恢复回执。恢复仍需已有授权、完整快照和并发核对；失败保持未决。`not-applied` 只表示原请求未生效。
+
 接口明确成功且回读通过后发送：
 
 ```json

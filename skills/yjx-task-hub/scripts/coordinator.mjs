@@ -103,12 +103,16 @@ export class Coordinator {
         this.candidatesChecked = false;
         this.inventory = null;
         this.index = null;
-        const prepared = prepareSyncInput(input, this.config, this.state.entries);
+        const projectState = readJson(this.root, 'project-state.json', { projects: {}, operations: {} });
+        const prepared = prepareSyncInput(input, this.config, this.state.entries, projectState.projects);
         const inventory = await this.handle({ action: 'inventory', complete: true, pages: prepared.inventory.pages });
         this.syncPreparationBlocked = true;
         const candidates = prepared.candidateResult
           ? await this.handle({ action: 'candidates', complete: true, tasks: prepared.candidates }) : null;
         const errors = [...prepared.readErrors, ...prepared.candidateErrors];
+        for (const op of Object.values(projectState.operations ?? {})) {
+          if (Object.values(projectState.projects[op.projectId]?.resources ?? {}).some(r => r.key === 'tb-tasks-source')) errors.push({ projectId: op.projectId, opId: op.opId, error: '项目有未决写入，需对账；其他已核实事项继续处理' });
+        }
         const warnings = [], unchanged = [], changes = [];
         for (const result of prepared.results) {
           const key = taskKey(result.id);

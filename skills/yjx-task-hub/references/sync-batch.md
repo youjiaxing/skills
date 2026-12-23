@@ -4,6 +4,18 @@
 
 ## 收集与提交
 
+项目工单库的 `projectInventories` 输入、逐项刷新和个人候选去重见[模块关联工单同步](project-tb-sync.md)。已绑定工单库时必须提交对应的完整清单。
+
+读取 Notion schema 与完整 rows 后，先按[批量响应落盘](operations.md#批量响应落盘)通过文件 API 保存原始响应，完成 JSON 解析核对，再使用可复用收集器；收集器命令只传路径：
+
+```text
+node <skill-dir>/scripts/collect-tb.mjs --file <私有输入.json> --output <新建私有输出.json>
+```
+
+输入为 `{notion: {schema, request, rows}, autoCompleteOnTbEnd: true或false}`；三个 Notion 字段沿用下表的原始响应与请求形状。收集器读取同一私有配置，只读获取 TB 身份、完整发现分页、详情和映射，输出可提交 `sync-plan` 的完整输入。输出文件须不存在，用后删除。它不取锁，不写 TB/Notion，不替代会话核验和收尾；日常同步在已取得的同步会话内使用。
+
+Windows 调用官方 `teambition.cmd`，macOS/Linux 调用 `teambition`；参数经 stdin 传递。CLI 失败、分页断裂或详情缺失时不生成输出。未知日期、迭代等语义缺口仍交 `sync-plan` 判定。输出仅有身份白名单，其他业务响应按下表保留，须存仓外私有目录。
+
 先验证 Notion MCP 与 TB CLI 可调用并 `start --sync`。核对配置、任务指定的 `autoCompleteOnTbEnd` 策略和 pending，读取 Notion schema、完整 rows、本人身份与全部 TB 发现页。按完整清单来源与 watchedTasks 收集详情，并为活跃新候选重读详情；查询按 ID 去重、分批，状态及迭代映射保留所属项目。陈年/忽略任务无需额外查状态。候选分组规则见[生命周期](sync.md#候选发现)。
 
 把响应直接保存到仓库外私有临时 JSON 文件，提交 `hub.mjs request --session <token> --file <path>`，用后删除。不要手工摘取任务正文、身份字段或自己拼标准化快照；下表定义文件结构，Notion“响应”是工具原始返回（MCP envelope 的 `content[].text` JSON、`structuredContent`，或宿主直接给出的对象）；TB“响应”是 [TB CLI](sync.md#tb-读取入口) `--json` 的原样 stdout 对象（旧 MCP envelope 仍兼容）。都不是已经摘出的 `result`。

@@ -30,6 +30,30 @@ function location(state, targetId = moduleId) {
   return { id: targetId, parentId: targetId === projectId ? collectionId : projectId, state, ancestors: targetId === projectId ? [] : [root] };
 }
 
+function fetchResponse(properties, target = moduleId) {
+  return { metadata: { type: 'page' }, title: '图鉴', text: `<page url="https://app.notion.com/p/${target}">\n<parent-page url="https://app.notion.com/p/${projectId}" />\n<properties>\n${JSON.stringify(properties)}\n</properties>\n<blank-page>This page is blank and has no content.</blank-page>\n</page>` };
+}
+
+test('raw fetch overrides caller state and detects Notion default status on creation', async t => {
+  const { coordinator } = fixture(t); await bind(coordinator);
+  const op = await coordinator.handle({ action: 'prepare', ...authority, projectId, targetId: projectId, kind: 'create', resourceKind: 'page', resourceKey: 'module:new', expected: { title: '图鉴', properties: { 模块: '图鉴' }, content: '' } });
+  await coordinator.handle({ action: 'dispatch', opId: op.opId, current: location('', projectId), absenceVerified: true, inventoryComplete: true });
+  await assert.rejects(coordinator.handle({ action: 'commit', opId: op.opId, apiSucceeded: true, readback: location(op.expected, newId), readbackResponse: fetchResponse({ 模块: '图鉴', 开发阶段: '未开始' }, newId) }), /不一致/);
+  assert.equal(coordinator.pending()[0].phase, 'dispatched');
+});
+
+test('raw fetch identity and preserved fields are checked; restored is recorded distinctly', async t => {
+  const { coordinator, root } = fixture(t); await bind(coordinator);
+  const op = await coordinator.handle(prepare());
+  await coordinator.handle({ action: 'dispatch', opId: op.opId, current: location(before) });
+  const request = { action: 'commit', opId: op.opId, apiSucceeded: true, readback: location(op.expected), readbackResponse: fetchResponse({ ...op.expected, 备注: '被覆盖' }) };
+  await assert.rejects(coordinator.handle(request), /不一致/);
+  await assert.rejects(coordinator.handle({ action: 'resolve', opId: op.opId, ...authority, outcome: 'not-applied', requestSettled: true, noEffectVerified: true, restorationSucceeded: true, readback: location(before) }), /restored/);
+  const result = await coordinator.handle({ action: 'resolve', opId: op.opId, ...authority, outcome: 'restored', requestSettled: true, noEffectVerified: true, restorationSucceeded: true, readback: location(before), readbackResponse: fetchResponse(before) });
+  assert.equal(result.outcome, 'restored');
+  assert.equal(projectStatus(root).receipts.at(-1).outcome, 'restored');
+});
+
 test('property update preserves other fields and cannot commit a partial or wrong-parent readback', async t => {
   const { coordinator, root } = fixture(t);
   await bind(coordinator);
