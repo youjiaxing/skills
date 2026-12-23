@@ -89,8 +89,8 @@ Options:
   --codex-home <dir>      Codex home directory (default: $CODEX_HOME or ~/.codex)
   --t3-home <dir>         T3 Code home directory (default: $T3CODE_HOME or ~/.t3)
   --t3-db <path>          Explicit T3 statev2.sqlite path (default: <t3-home>/userdata/statev2.sqlite)
-  --until-ordinal <n>     Exclude records with ordinal > <n> (fix retro cutoff point before the current call)
-  --since-ordinal <n>     Exclude records with ordinal < <n> (start of a repeated retro range; session_meta is still read)
+  --until-ordinal <n>     Exclude records with ordinal > <n> (fix retro cutoff point before the current call; T3 uses runOrdinal*1000000+local)
+  --since-ordinal <n>     Exclude records with ordinal < <n> (start of a repeated retro range; session_meta is still read; T3 uses runOrdinal*1000000+local)
   --since-time <ISO>      Inclusive cross-thread evidence start (otherwise derived from the parent's range)
   --until-time <ISO>      Exclusive cross-thread evidence cutoff; never reuse parent ordinals in children
   --subagents-only        Output only compact child evidence, reusing the parent's existing context
@@ -762,6 +762,7 @@ export function preflightT3Thread(dbPath, rawThreadId, opts = {}) {
     if (!threadRow) {
       throw new Error(`T3 thread not found: ${threadId}`);
     }
+    assertT3ThreadOrdinalScale(db, threadId, opts.sinceOrdinal ?? null, untilOrdinal);
     const threadPayload = safeJsonParse(threadRow.payload_json);
     const items = loadT3ThreadItems(db, threadId);
     const scheduledTasksMap = loadT3ScheduledTasks(db, threadId);
@@ -1129,6 +1130,70 @@ function parseT3ToolOutcome(itemType, itemStatus, payload, toolName = null) {
   };
 }
 
+function assertT3OrdinalScaleValues(sinceOrdinal, untilOrdinal, minItemOrd, maxItemOrd, maxSmallItemOrd, maxRunOrd) {
+  if (maxItemOrd === null || maxItemOrd < 1000000) return;
+  const runNote = maxRunOrd !== null ? `max run=${maxRunOrd}, ` : "";
+  for (const [flag, val, suggested] of [
+    ["--since-ordinal", sinceOrdinal, sinceOrdinal !== null && sinceOrdinal > 0 ? sinceOrdinal * 1000000 : null],
+    ["--until-ordinal", untilOrdinal, untilOrdinal !== null && untilOrdinal > 0 ? untilOrdinal * 1000000 + 999999 : null],
+  ]) {
+    if (val === null || val === undefined) continue;
+    // Allow --since-ordinal=0 ("from beginning"); reject --until-ordinal=0 and short ordinals outside any real < 1_000_000 items.
+    if (flag === "--since-ordinal" && val === 0) continue;
+    if (val >= 0 && val < 1000000 && (maxSmallItemOrd === null || val > maxSmallItemOrd)) {
+      const advice = suggested !== null
+        ? `Pass ${suggested} instead.`
+        : `Pass a valid item ordinal (>= ${minItemOrd}) from --preflight instead.`;
+      throw new Error(
+        `${flag}=${val} looks like a short run ordinal, but this T3 thread uses item ordinal = runOrdinal * 1000000 + local (${runNote}min item ordinal=${minItemOrd}, max item ordinal=${maxItemOrd}). ${advice}`
+      );
+    }
+  }
+}
+
+function assertT3OrdinalScale(sinceOrdinal, untilOrdinal, items, runs) {
+  if (sinceOrdinal == null && untilOrdinal == null) return;
+  let minItemOrd = null;
+  let maxItemOrd = null;
+  let maxSmallItemOrd = null;
+  for (const item of items) {
+    if (typeof item.ordinal === "number" && Number.isFinite(item.ordinal)) {
+      if (minItemOrd === null || item.ordinal < minItemOrd) minItemOrd = item.ordinal;
+      if (maxItemOrd === null || item.ordinal > maxItemOrd) maxItemOrd = item.ordinal;
+      if (item.ordinal < 1000000 && (maxSmallItemOrd === null || item.ordinal > maxSmallItemOrd)) {
+        maxSmallItemOrd = item.ordinal;
+      }
+    }
+  }
+  let maxRunOrd = null;
+  for (const r of runs) {
+    if (typeof r.ordinal === "number" && Number.isFinite(r.ordinal)) {
+      if (maxRunOrd === null || r.ordinal > maxRunOrd) maxRunOrd = r.ordinal;
+    }
+  }
+  assertT3OrdinalScaleValues(sinceOrdinal ?? null, untilOrdinal ?? null, minItemOrd, maxItemOrd, maxSmallItemOrd, maxRunOrd);
+}
+
+function assertT3ThreadOrdinalScale(db, threadId, sinceOrdinal, untilOrdinal) {
+  if (sinceOrdinal == null && untilOrdinal == null) return;
+  const ordStats = db
+    .prepare(
+      "SELECT MIN(ordinal) AS minOrd, MAX(ordinal) AS maxOrd, MAX(CASE WHEN ordinal < 1000000 THEN ordinal END) AS maxSmallOrd FROM orchestration_v2_projection_turn_items WHERE thread_id = ? AND ordinal IS NOT NULL"
+    )
+    .get(threadId);
+  const minItemOrd = typeof ordStats?.minOrd === "number" && Number.isFinite(ordStats.minOrd) ? ordStats.minOrd : null;
+  const maxItemOrd = typeof ordStats?.maxOrd === "number" && Number.isFinite(ordStats.maxOrd) ? ordStats.maxOrd : null;
+  const maxSmallItemOrd = typeof ordStats?.maxSmallOrd === "number" && Number.isFinite(ordStats.maxSmallOrd) ? ordStats.maxSmallOrd : null;
+  if (maxItemOrd === null || maxItemOrd < 1000000) return;
+  const runStats = db
+    .prepare(
+      "SELECT MAX(ordinal) AS maxRunOrd FROM orchestration_v2_projection_runs WHERE thread_id = ? AND ordinal IS NOT NULL"
+    )
+    .get(threadId);
+  const maxRunOrd = typeof runStats?.maxRunOrd === "number" && Number.isFinite(runStats.maxRunOrd) ? runStats.maxRunOrd : null;
+  assertT3OrdinalScaleValues(sinceOrdinal ?? null, untilOrdinal ?? null, minItemOrd, maxItemOrd, maxSmallItemOrd, maxRunOrd);
+}
+
 export function analyzeT3Thread(dbPath, rawThreadId, opts = {}) {
   const threadId = normalizeT3ThreadId(rawThreadId);
   const untilOrdinal = opts.untilOrdinal ?? null;
@@ -1143,6 +1208,7 @@ export function analyzeT3Thread(dbPath, rawThreadId, opts = {}) {
     if (!threadRow) {
       throw new Error(`T3 thread not found: ${threadId}`);
     }
+    assertT3ThreadOrdinalScale(db, threadId, opts.sinceOrdinal ?? null, untilOrdinal);
     const threadPayload = safeJsonParse(threadRow.payload_json);
     const runRows = db
       .prepare(
@@ -1185,6 +1251,7 @@ export function analyzeT3Thread(dbPath, rawThreadId, opts = {}) {
     });
 
     const items = loadT3ThreadItems(db, threadId);
+    assertT3OrdinalScale(sinceOrdinal, untilOrdinal, items, runs);
     const allOrdinals = [];
     const compactions = [];
     const handoffs = [];
@@ -3213,6 +3280,9 @@ export async function collectSubagentEvidence(opts) {
   try {
     const rootRef = rootT3 ? { source: "t3", id: normalizeT3ThreadId(opts.sessionId) } :
       { source: "codex", id: opts.sessionId || null, files: opts.files?.length ? opts.files : undefined };
+    if (rootT3 && db) {
+      assertT3ThreadOrdinalScale(db, rootRef.id, opts.sinceOrdinal ?? null, opts.untilOrdinal ?? null);
+    }
     const root = await load(rootRef);
     rootRef.id = root.id;
     const rootKey = `${rootRef.source}:${root.id}`;
@@ -3837,9 +3907,13 @@ function formatMarkdown(report) {
 }
 
 export function collectT3Relations(dbPath, rawThreadId, opts = {}) {
+  const threadId = normalizeT3ThreadId(rawThreadId);
   const db = new DatabaseSync(dbPath, { readOnly: true });
   db.exec("BEGIN");
-  try { return discoverT3Relations(db, normalizeT3ThreadId(rawThreadId), opts); }
+  try {
+    assertT3ThreadOrdinalScale(db, threadId, opts.sinceOrdinal ?? null, opts.untilOrdinal ?? null);
+    return discoverT3Relations(db, threadId, opts);
+  }
   finally { db.exec("ROLLBACK"); db.close(); }
 }
 

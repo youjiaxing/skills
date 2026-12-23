@@ -294,3 +294,78 @@ test('T3 preflight keeps incidental references outside the invocation range', t 
   assert.equal(later.currentRetro, null);
   assert.equal(later.previousRetro.ordinal, 30);
 });
+
+test('short run ordinals are rejected across analyze, preflight, subagents, and relations', async t => {
+  const { collectSubagentEvidence, collectT3Relations } = await import('../skills/yjx-retro/scripts/extract-session-evidence.mjs');
+  const f = fixture(t);
+  f.db.prepare('ALTER TABLE orchestration_v2_projection_threads ADD COLUMN updated_at TEXT').run();
+  f.db.prepare('ALTER TABLE orchestration_v2_projection_provider_threads ADD COLUMN provider_instance_id TEXT').run();
+  f.db.prepare('ALTER TABLE orchestration_v2_projection_provider_threads ADD COLUMN driver TEXT').run();
+  f.db.prepare('ALTER TABLE orchestration_v2_projection_provider_threads ADD COLUMN first_run_ordinal INTEGER').run();
+  f.db.prepare('ALTER TABLE orchestration_v2_projection_provider_threads ADD COLUMN last_run_ordinal INTEGER').run();
+  f.db.prepare('ALTER TABLE orchestration_v2_projection_runs ADD COLUMN requested_at TEXT').run();
+  f.db.prepare('ALTER TABLE orchestration_v2_projection_runs ADD COLUMN completed_at TEXT').run();
+  f.run('r10', 10);
+  f.run('r12', 12);
+  f.item('i10', 'root', 'r10', 10000001, 'user_message', { text: 'start', startedAt: '2020-01-02T00:00:00.000Z' });
+  f.item('i12', 'root', 'r12', 12000001, 'assistant_message', { text: 'end', startedAt: '2020-01-02T00:05:00.000Z' });
+
+  // analyzeT3Thread rejects short run ordinals and boundary cases (13 > maxRun=12, --until-ordinal=0) while allowing --since-ordinal=0.
+  assert.throws(
+    () => analyzeT3Thread(f.dbPath, 'root', { sinceOrdinal: 10, untilOrdinal: 12 }),
+    /--since-ordinal=10.*10000000/
+  );
+  assert.throws(
+    () => analyzeT3Thread(f.dbPath, 'root', { sinceOrdinal: 10000000, untilOrdinal: 12 }),
+    /--until-ordinal=12.*12999999/
+  );
+  assert.throws(
+    () => analyzeT3Thread(f.dbPath, 'root', { sinceOrdinal: 13 }),
+    /--since-ordinal=13.*13000000/
+  );
+  assert.throws(
+    () => analyzeT3Thread(f.dbPath, 'root', { untilOrdinal: 0 }),
+    /--until-ordinal=0.*>= 10000001/
+  );
+  const fromZero = analyzeT3Thread(f.dbPath, 'root', { sinceOrdinal: 0, untilOrdinal: 12999999 });
+  assert.equal(fromZero.humanInputs.length, 1);
+  const ok = analyzeT3Thread(f.dbPath, 'root', { sinceOrdinal: 10000000, untilOrdinal: 12999999 });
+  assert.equal(ok.humanInputs.length, 1);
+  assert.equal(ok.humanInputs[0].text, 'start');
+
+  // Mixed thread with an early small ordinal (run 0) still rejects short run ordinals above it.
+  f.run('r0', 0);
+  f.item('i0', 'root', 'r0', 1, 'user_message', { text: 'early', startedAt: '2020-01-01T23:59:00.000Z' });
+  assert.throws(
+    () => preflightT3Thread(f.dbPath, 'root', { untilOrdinal: 12 }),
+    /--until-ordinal=12.*12999999/
+  );
+  assert.doesNotThrow(() => preflightT3Thread(f.dbPath, 'root', { untilOrdinal: 1 }));
+
+  // preflightT3Thread rejects short run ordinals.
+  assert.throws(
+    () => preflightT3Thread(f.dbPath, 'root', { untilOrdinal: 12 }),
+    /--until-ordinal=12.*12999999/
+  );
+  assert.throws(
+    () => preflightT3Thread(f.dbPath, 'root', { sinceOrdinal: 10 }),
+    /--since-ordinal=10.*10000000/
+  );
+
+  // collectT3Relations rejects short run ordinals.
+  assert.throws(
+    () => collectT3Relations(f.dbPath, 'root', { untilOrdinal: 12 }),
+    /--until-ordinal=12.*12999999/
+  );
+
+  // collectSubagentEvidence rejects short run ordinals even when --since-time is supplied.
+  await assert.rejects(
+    () => collectSubagentEvidence({
+      t3Db: f.dbPath,
+      sessionId: 'root',
+      sinceTime: '2020-01-02T00:01:00.000Z',
+      untilOrdinal: 12,
+    }),
+    /--until-ordinal=12.*12999999/
+  );
+});

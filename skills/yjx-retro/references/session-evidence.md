@@ -50,7 +50,7 @@ node "<skill-dir>/scripts/extract-session-evidence.mjs" --session-id "<thread-id
 node "<skill-dir>/scripts/extract-session-evidence.mjs" --session-id "<child-thread-id>" --since-ordinal "<child-start>" --until-ordinal "<child-cutoff>" --until-time "<fixed-cutoff-ISO>" --format md
 ```
 
-- `--since-time`（含）与 `--until-time`（不含）限定跨线程时间窗；时间缺失、截止后更新的可变载荷与无法还原状态记为缺口，不以事后结果充当前时证据。
+- `--since-time`（含）与 `--until-time`（不含）限定跨线程时间窗；T3 SQLite 线程的 `--since-ordinal` / `--until-ordinal` 必须传真实条目序号（`runOrdinal * 1000000 + local`，可直接取 preflight 输出的 `rangeStartOrdinal`），传短 Run 序号会被脚本拒绝以防静默返回空区间；时间缺失、截止后更新的可变载荷与无法还原状态记为缺口，不以事后结果充当前时证据。
 - 索引短摘要仅用于定位，不等于模型审阅完成；非标准或显式文件列表可用 `--file <path>`。
 - 临时索引放系统临时目录、文件名以 `retro-` 开头；所有读取任务结束后由创建者清理：
   `node "<skill-dir>/scripts/extract-session-evidence.mjs" --cleanup "<temp-dir>/retro-evidence-index.md"`
