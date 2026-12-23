@@ -285,9 +285,11 @@ export class Bridge {
     }
     return { requestId: id, outcome: 'unknown', code: 'RESULT_TIMEOUT', message: '结果尚未确认；动作可能已派发，查询原 request ID，勿重放', profile: target.profile };
   }
-  async ensureProject() {
+  async ensureProject({ newWindow = false, trustProject = false } = {}) {
     const target = this.target;
     if (!target.project) throw new OpsError('PROJECT_REQUIRED', 'project ensure 需要 --project');
+    if (trustProject && (!newWindow || !path.isAbsolute(target.project) || path.parse(target.project).root === target.project))
+      throw new OpsError('INVALID_ARGUMENT', '仅允许对独立窗口的具体项目授予信任');
     const lockPath = path.join(target.targetDir, 'bootstrap.lock');
     let prior;
     let release = false;
@@ -296,34 +298,53 @@ export class Bridge {
       let handle;
       try { handle = await open(lockPath, 'wx', 0o600); }
       catch (error) { if (error.code !== 'EEXIST') throw error; prior = await jsonFile(lockPath).catch(() => ({})); return; }
-      try { await handle.writeFile(JSON.stringify({ id: bootstrapId, pid: process.pid, project: target.project, at: Date.now() })); }
+      try { await handle.writeFile(JSON.stringify({ id: bootstrapId, pid: process.pid, project: target.project, at: Date.now(), newWindow })); }
       finally { await handle.close(); }
     });
+    const probe = () => this.send('project.probe', { newWindow: newWindow || prior?.newWindow === true }, { timeout: Math.min(4000, this.timeout) });
     if (prior) {
-      if (typeof prior.project !== 'string' || !await sameLocation(prior.project, target.project))
+      if (typeof prior.project !== 'string' || !await sameLocation(prior.project, target.project)) {
+        // A different pending open excludes launches, not read-only reuse.
+        if (newWindow && await profilePID(target.profile)) {
+          const current = await probe();
+          if (current.outcome === 'ok' && current.project?.initialized) return { ...current, opened: false };
+          if (current.code !== 'PROJECT_NOT_OPEN') return current;
+        }
         throw new OpsError('BOOTSTRAP_BUSY', '该 profile 有其他或未完成登记的项目打开请求，未重复启动');
+      }
       if (await profilePID(target.profile)) {
-        const current = await this.send('project.probe', {}, { timeout: Math.min(4000, this.timeout) });
+        const current = await probe();
         if (current.outcome === 'ok' && current.project?.initialized) await releaseBootstrap(target, prior.id);
         return { ...current, observingBootstrap: prior.id, message: '仅观察原打开请求，未重发启动器' };
       }
       return { outcome: 'unknown', code: 'BOOTSTRAP_PENDING', bootstrapId: prior.id, message: '已有打开请求尚未确认，未重复启动；核实原实例后处理 bootstrap.lock' };
     }
+    const openWindow = async () => {
+      const result = await this.send('project.openWindow', { trustProject }, { id: bootstrapId });
+      // A pending trust or open request is observation-only on subsequent calls.
+      release = result.outcome === 'ok' ||
+        (['failed', 'blocked'].includes(result.outcome) && !result.opened && !result.dispatched);
+      return result;
+    };
     try {
-      if (await profilePID(target.profile)) {
-        const current = await this.send('project.probe', {}, { timeout: Math.min(4000, this.timeout) });
+      const online = await profilePID(target.profile);
+      if (online && newWindow) return await openWindow();
+      if (online) {
+        const current = await probe();
         if (current.outcome === 'ok' && current.project?.initialized) { release = true; return { ...current, opened: false }; }
         if (current.code !== 'PROJECT_NOT_OPEN') { release = true; return current; }
       }
-      const state = this.spawnLauncher(target, [target.project, 'dontReopenProjects', 'nosplash']);
+      // For an authorized open, start just the IDE. Its project API handles trust and opening together.
+      const state = this.spawnLauncher(target, [...(trustProject ? [] : [target.project]), 'dontReopenProjects', 'nosplash']);
       const end = Date.now() + this.timeout;
       let last;
       while (Date.now() < end) {
         if (state.error) { release = true; throw new OpsError('LAUNCHER_ERROR', state.error); }
         if (await profilePID(target.profile)) {
-          last = await this.send('project.probe', {}, { timeout: Math.min(4000, Math.max(500, end - Date.now())) });
+          if (trustProject) return await openWindow();
+          last = await this.send('project.probe', { newWindow }, { timeout: Math.min(4000, Math.max(500, end - Date.now())) });
           if (last.outcome === 'ok' && last.project?.initialized) { release = true; return { ...last, opened: true }; }
-          if (last.outcome === 'blocked') return { ...last, message: '目标 IDE 有模态对话框；使用 doctor 查看并由用户处理' };
+          if (last.outcome === 'blocked' && last.code !== 'PROJECT_INITIALIZING') return { ...last, message: last.message || '目标 IDE 有模态对话框；使用 doctor 查看并由用户处理' };
           if (last.outcome === 'failed' && last.code !== 'PROJECT_NOT_OPEN') return last;
         }
         await delay(500);

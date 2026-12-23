@@ -1,6 +1,6 @@
 ---
 name: yjx-goland-ops
-description: 通过 GoLand 官方脚本入口管理项目、运行配置和服务，查询启动失败与日志，并进行本地 Go 断点调试。用于在 GoLand 中启停/重启服务、维护启动参数、读取运行会话，或让 Agent 设置断点、读取变量与调用栈、单步定位问题。
+description: 通过 GoLand 官方脚本入口管理项目、运行配置和服务，查询启动失败与日志，并进行本地 Go 断点调试。用于在 GoLand 中独立开窗、启停/重启服务、维护启动参数、读取运行会话，或让 Agent 设置断点、读取变量与调用栈、单步定位问题。
 ---
 
 # GoLand 运行与调试
@@ -22,7 +22,11 @@ description: 通过 GoLand 官方脚本入口管理项目、运行配置和服�
 
 1. 从宿主发现本 Skill 的真实安装目录，不假定当前目录或用户级固定路径。命令的完整参数由 `node <skill-dir>/scripts/goland-ops.mjs --help` 提供；配置与调试的专用用法按需读[命令与结果](references/commands.md)。
 2. 取得目标项目的完整路径，使用 `--project` 定位；启动器和配置目录可由唯一候选自动发现。存在多个候选时依据任务消歧，使用 `--ide`、`--profile` 显式选择。自定义独立实例同时提供原 `--properties` 和 `--vm-options`。结果中的实际实例、项目和会话身份必须对应任务。
-3. 查询明确项目的运行状态时直接 `run status --project <path>`，核对返回的 `ide` 和 `project.path`；其他操作按需使用 `doctor` 或 `project list`，错误分流见[命令与结果](references/commands.md#实例与失败状态)。已获启动服务授权且目标离线或未打开时，执行 `project ensure`，然后检查项目初始化、SDK 与运行配置。查询或停止任务不为了查找目标而启动新实例。信任、许可、引导对话框及无法识别的 profile 报告具体阻塞；不代替用户接受条款或更改共享信任与 SDK 设置。
+3. 查询明确项目的运行状态时直接 `run status --project <path>`，核对返回的 `ide` 和 `project.path`；其他操作按需使用 `doctor` 或 `project list`，错误分流见[命令与结果](references/commands.md#实例与失败状态)。已获启动服务授权且目标离线或未打开时，执行 `project ensure`，然后检查项目初始化、SDK 与运行配置。查询或停止任务不为了查找目标而启动新实例。许可、引导对话框及无法识别的 profile 报告具体阻塞，不代替用户接受条款或更改全局信任与 SDK 设置。
+
+要求工作区独立开窗时，用 `project ensure --new-window --project <完整路径>`。同一路径已打开就复用，未打开才请求独立窗口，保留已有项目和 IDE 窗口偏好。核对返回的路径、初始化状态和窗口，未决时按[打开项目](references/commands.md#打开项目)处理。
+
+仅当用户明确授权信任该项目，或目标通过用户已授权的工作区校验时，才可加 `--trust-project` 自动信任该项目。优先通过工作区规定的入口执行。授权打开项目本身不包含授信。遇到明确拒绝、项目根不匹配或其他弹窗时停下，不自动点击。
 
 ## 运行与配置
 

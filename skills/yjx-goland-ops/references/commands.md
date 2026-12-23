@@ -2,11 +2,20 @@
 
 统一入口是本 Skill 安装目录中的 `scripts/goland-ops.mjs`。以下示例中的 `<entry>`、`<project>`、`<profile>`、`<launcher>` 均替换成当前机器实际值。所有命令输出 JSON；0 表示已确认成功，1 失败，2 受阻，3 未决或未知。
 
+## 打开项目
+
 ```sh
 node <entry> project list --ide <launcher> --profile <profile>
 node <entry> project ensure --ide <launcher> --profile <profile> --project <project>
+node <entry> project ensure --new-window --project <project>
 node <entry> doctor --ide <launcher> --profile <profile> --project <project>
 ```
+
+`--new-window` 在 IDE 运行时按文件系统身份匹配项目，缺失才用 `OpenProjectTask.withForceOpenInNewFrame(true)` 打开。离线时正常启动目标项目并禁止恢复旧项目。核对 `outcome=ok`、`project.path`、`initialized=true`、`visible=true`。同一实例内可用 `project list` 比对前后各项目的 `windowId`，`opened=false` 表示复用。
+
+获授权后使用 `project ensure --new-window --trust-project --project <规范绝对路径>`。离线时先启动空 IDE。仅当 IDE 识别出唯一且完全匹配的项目根、项目未打开且信任状态为 `UNSURE` 时才设置信任，回读 `YES` 后继续打开。已拒绝的项目保留原决定。该记录按路径持久保存，子目录和以后复用该路径的项目可能继承。即使随后打开失败，信任也可能已经写入。不要把父目录或共享目录作为信任目标。
+
+保留原 profile 和数据目录。打开请求超时、信任或许可待处理时先用 `doctor` 核实，用户处理后对原路径再次执行 `project ensure`，有未决记录时只观察原请求。`observingBootstrap` 标识原记录，`BOOTSTRAP_BUSY` 表示该实例还有其他未决打开操作。不要换数据目录、删锁或改 IDE 偏好绕过。
 
 默认发现常见安装目录和 PATH；Toolbox、自定义安装、多个 profile 或符号链接配置不明确时显式传参。Windows 使用官方 `goland64.exe`，不用 shell 执行 `.bat`。macOS 可指定 `GoLand.app/Contents/MacOS/goland`；Linux 可指定官方 `bin/goland.sh`。独立配置实例需要 `--properties <原idea.properties> --vm-options <原vmoptions>`，保留实际 config/system/plugins/log 路由。
 

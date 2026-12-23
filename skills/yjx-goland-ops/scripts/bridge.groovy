@@ -325,11 +325,19 @@ def consoleText = { descriptor ->
     int end = document.textLength
     document.getText(new TextRange(Math.max(0, end - 262144), end))
 }
-def selectedProject = {
+def matchingProjects = {
     if (!req.project) fail('PROJECT_REQUIRED', '此操作需要 --project 完整项目路径')
-    def matches = ProjectManager.getInstance().openProjects.findAll { it.basePath && samePath(it.basePath, req.project) }
+    ProjectManager.getInstance().openProjects.findAll { it.basePath && samePath(it.basePath, req.project) }
+}
+def selectedProject = {
+    def matches = matchingProjects()
     if (matches.size() != 1) fail('PROJECT_NOT_OPEN', '目标项目未唯一打开')
     matches[0]
+}
+def projectInfo = { project ->
+    def frame = com.intellij.openapi.wm.WindowManager.getInstance().getFrame(project)
+    [path: project.basePath, name: project.name, initialized: project.initialized,
+     windowId: frame == null ? null : Integer.toHexString(System.identityHashCode(frame)), visible: frame?.visible == true]
 }
 def selectedConfig = { p ->
     if (!args.config) fail('CONFIG_REQUIRED', '需要 --config 精确名称或 ID')
@@ -558,6 +566,24 @@ def taskAllBranches = { p ->
 def taskModalBlocked = {
     java.awt.Window.windows.any { it.visible && it instanceof javax.swing.JDialog && it.modal }
 }
+def projectWindowState = {
+    if (taskModalBlocked()) return [outcome: 'blocked', code: 'IDE_MODAL_DIALOG', message: '目标 IDE 存在模态对话框，使用 doctor 检查']
+    def projects = matchingProjects()
+    if (!projects) return [outcome: 'failed', code: 'PROJECT_NOT_OPEN', message: '项目未打开']
+    if (projects.size() != 1) return [outcome: 'blocked', code: 'PROJECT_AMBIGUOUS', message: '目标项目匹配多个实例']
+    def project = projects[0]
+    def info = projectInfo(project)
+    if (!info.initialized || !info.visible)
+        return [outcome: 'blocked', code: 'PROJECT_INITIALIZING', project: info, message: '等待项目初始化和窗口显示']
+    if (!com.intellij.ide.impl.TrustedProjects.isTrusted(project))
+        return [outcome: 'blocked', code: 'PROJECT_UNTRUSTED', project: info, message: '项目未受信任，由用户在 IDE 中处理']
+    def manager = com.intellij.openapi.wm.WindowManager.getInstance()
+    def frame = manager.getFrame(project)
+    if (ProjectManager.getInstance().openProjects.any { !it.is(project) && frame.is(manager.getFrame(it)) })
+        return [outcome: 'blocked', code: 'PROJECT_SHARED_WINDOW', project: info, message: '项目没有独立窗口']
+    info.indexing = DumbService.getInstance(project).isDumb()
+    [outcome: 'ok', project: info]
+}
 // DVCS classes belong to the VCS plugin loader, not the ideScript loader; resolve them through a handler.
 def taskRepositories = { p ->
     def handlers = VcsTaskHandler.getAllHandlers(p)
@@ -757,7 +783,7 @@ def execute = {
     if (now() > record.deadline) { finish([outcome: 'failed', code: 'EXPIRED_BEFORE_DISPATCH', message: '请求在执行前过期，未执行动作']); return }
     if (operation == 'project.list') {
         finish([outcome: 'ok', pid: ProcessHandle.current().pid(), profile: PathManager.configPath,
-                projects: ProjectManager.getInstance().openProjects.collect { [path: it.basePath, name: it.name, initialized: it.initialized] }])
+                projects: ProjectManager.getInstance().openProjects.collect { projectInfo(it) }])
         return
     }
     if (operation == 'attempt.show') {
@@ -791,6 +817,58 @@ def execute = {
                 sdk: project ? RunManager.getInstance(project).allSettings.findAll { it.type.id == 'GoApplicationRunConfiguration' }.take(1).collect { sdkInfo(it.configuration) } : [],
                 modules: project ? com.intellij.openapi.module.ModuleManager.getInstance(project).modules.collect { it.name } : [],
                 configurations: project ? RunManager.getInstance(project).allSettings.collect { [id: it.uniqueID, name: it.name, type: it.type.id] } : []])
+        return
+    }
+    if (operation == 'project.probe' && args.newWindow) {
+        finish(projectWindowState())
+        return
+    }
+    if (operation == 'project.openWindow') {
+        // Resolve again on the EDT immediately before dispatch. Never attach or replace another frame.
+        def state = projectWindowState()
+        boolean opened = state.code == 'PROJECT_NOT_OPEN'
+        def trust = null
+        if (args.trustProject == true && (opened || state.outcome == 'ok')) {
+            def root = new File(req.project).toPath()
+            if (!root.isAbsolute() || root.parent == null || !Files.isDirectory(root) || root.toRealPath() != root)
+                fail('TRUST_PATH_MISMATCH', '项目目录不符合授权范围')
+            // Groovy would resolve TrustedProjectsLocator.Companion as a nested class.
+            def locator = com.intellij.ide.trustedProjects.TrustedProjectsLocator.class
+            def located = locator.Companion.locateProject(root, null)
+            def roots = located.getProjectRoots()
+            if (roots.size() != 1 || roots[0] != root || roots[0].toRealPath() != root)
+                fail('TRUST_ROOT_MISMATCH', 'IDE 识别出的项目根与授权目录不一致')
+            def service = com.intellij.ide.trustedProjects.TrustedProjects.INSTANCE
+            trust = service.getProjectTrustedState(located).name()
+            if (opened && trust == 'UNSURE') {
+                record.dispatched = true
+                service.setProjectTrusted(located, true)
+                trust = service.getProjectTrustedState(located).name()
+            }
+            if (trust != 'YES') {
+                finish([outcome: 'blocked', code: 'PROJECT_UNTRUSTED', dispatched: record.dispatched,
+                        message: '项目已有拒绝记录或未能确认信任，保留原状态'])
+                return
+            }
+        }
+        if (opened) {
+            def dir = new File(req.project).toPath()
+            if (!Files.isDirectory(dir)) fail('PROJECT_NOT_FOUND', '项目目录不存在')
+            def options = com.intellij.ide.impl.OpenProjectTask.build().withForceOpenInNewFrame(true)
+            def manager = com.intellij.openapi.project.ex.ProjectManagerEx.getInstanceEx()
+            record.dispatched = true
+            def project = manager.openProject(dir, options)
+            if (project == null || !samePath(project.basePath, req.project)) {
+                finish([outcome: 'blocked', code: 'PROJECT_OPEN_BLOCKED', dispatched: true,
+                        message: '未确认打开目标项目，请检查信任、许可或取消状态'])
+                return
+            }
+        }
+        watch {
+            def result = projectWindowState()
+            if (result.code == 'PROJECT_INITIALIZING' || (opened && result.code == 'PROJECT_NOT_OPEN')) return null
+            result + [opened: opened, trust: trust]
+        }
         return
     }
     def p = selectedProject()
@@ -1414,7 +1492,9 @@ breakpointAction = { p ->
 def run = {
     try {
         record.modality = com.intellij.openapi.application.ModalityState.current()
-        try { record.ctrlC = ctrlCGuard() } catch (Throwable t) { record.ctrlC = [error: t.toString()] }
+        if (!(operation in ['project.list', 'project.probe', 'project.openWindow'])) {
+            try { record.ctrlC = ctrlCGuard() } catch (Throwable t) { record.ctrlC = [error: t.toString()] }
+        }
         execute()
     }
     catch (Throwable t) { failRequest(t) }

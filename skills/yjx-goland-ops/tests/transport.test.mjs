@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm, symlink, unlink } from 'node:fs/promises';
-import { rmSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import os from 'node:os';
@@ -147,6 +147,85 @@ test('an unresolved project-open request remains occupied and is only observed o
   const second = await bridge.ensureProject();
   assert.equal(dispatched, 1);
   assert.ok(second.observingBootstrap);
+}));
+
+test('new-window opens through one IDE request, retains its identity and never replays on timeout or modal', async () => fixture(async target => {
+  const bridge = new Bridge(target, { spawnLauncher: () => assert.fail('must not launch a project by path') });
+  const opts = parseCLI(['project', 'ensure', '--new-window']);
+  const calls = [];
+  const replies = [
+    { outcome: 'unknown', code: 'RESULT_TIMEOUT' },
+    { outcome: 'blocked', code: 'IDE_MODAL_DIALOG' },
+    { outcome: 'blocked', code: 'PROJECT_UNTRUSTED' },
+    { outcome: 'ok', project: { initialized: true, path: target.project } },
+  ];
+  bridge.send = async (operation, args, options) => {
+    calls.push({ operation, args, options });
+    return { ...replies.shift(), requestId: options.id };
+  };
+  const first = await bridge.ensureProject(opts);
+  assert.equal(first.code, 'RESULT_TIMEOUT');
+  assert.ok(first.requestId);
+  for (const code of ['IDE_MODAL_DIALOG', 'PROJECT_UNTRUSTED']) {
+    const observed = await bridge.ensureProject();
+    assert.equal(observed.code, code);
+    assert.equal(observed.observingBootstrap, first.requestId);
+  }
+  assert.equal((await bridge.ensureProject(opts)).outcome, 'ok');
+  assert.deepEqual(calls.map(c => c.operation), ['project.openWindow', 'project.probe', 'project.probe', 'project.probe']);
+  assert.ok(calls.slice(1).every(c => c.args.newWindow));
+  await assert.rejects(readFile(path.join(target.targetDir, 'bootstrap.lock')), { code: 'ENOENT' });
+}));
+
+test('trust requires an explicit absolute project, never propagates to observations or other opens', async () => fixture(async target => {
+  const flags = ['project', 'ensure', '--new-window', '--trust-project'];
+  for (const argv of [flags, [...flags, '--project', '.'], ['project', 'ensure', '--project', target.project, '--trust-project'],
+    ['project', 'list', '--trust-project', '--new-window', '--project', target.project]])
+    assert.throws(() => parseCLI(argv), error => error.code === 'INVALID_ARGUMENT');
+  const opts = parseCLI([...flags, '--project', target.project]);
+  const bridge = new Bridge(target);
+  const calls = [];
+  bridge.send = async (op, args) => {
+    calls.push([op, args.trustProject]);
+    return calls.length === 1 ? { outcome: 'unknown' } : { outcome: 'ok', project: { initialized: true } };
+  };
+  await bridge.ensureProject(opts);
+  await bridge.ensureProject(opts);
+  await bridge.ensureProject({ newWindow: true });
+  assert.deepEqual(calls, [['project.openWindow', true], ['project.probe', undefined], ['project.openWindow', false]]);
+}));
+
+test('cold trust request starts only the IDE, then uses one verified project API request', async () => fixture(async target => {
+  const lock = path.join(target.profile, '.lock');
+  await unlink(lock);
+  const launches = [];
+  const bridge = new Bridge(target, { timeout: 2000, spawnLauncher: (_target, args) => {
+    launches.push(args);
+    writeFileSync(lock, String(process.pid));
+    return {};
+  } });
+  const calls = [];
+  bridge.send = async (op, args) => { calls.push([op, args.trustProject]); return { outcome: 'ok' }; };
+  await bridge.ensureProject({ newWindow: true, trustProject: true });
+  assert.deepEqual(launches, [['dontReopenProjects', 'nosplash']]);
+  assert.deepEqual(calls, [['project.openWindow', true]]);
+}));
+
+test('new-window reuse cannot erase or bypass another pending project open', async () => fixture(async target => {
+  const lock = path.join(target.targetDir, 'bootstrap.lock');
+  const prior = { id: randomUUID(), project: path.join(target.root, 'other'), pid: process.pid };
+  await atomicJSON(lock, prior);
+  const bridge = new Bridge(target, { spawnLauncher: () => assert.fail('another project is pending') });
+  let ready = true;
+  bridge.send = async operation => {
+    assert.equal(operation, 'project.probe');
+    return ready ? { outcome: 'ok', project: { initialized: true, path: target.project } }
+      : { outcome: 'failed', code: 'PROJECT_NOT_OPEN' };
+  };
+  assert.equal((await bridge.ensureProject({ newWindow: true })).opened, false);
+  ready = false;
+  await assert.rejects(bridge.ensureProject({ newWindow: true }), error => error.code === 'BOOTSTRAP_BUSY');
+  assert.deepEqual(JSON.parse(await readFile(lock, 'utf8')), prior);
 }));
 
 test('successful observation closes the prior bootstrap without blocking a later different project', async () => fixture(async target => {

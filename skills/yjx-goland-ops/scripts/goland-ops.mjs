@@ -27,6 +27,8 @@ const help = [
   'breakpoint list|set|enable|disable|remove|cleanup',
   '',
   '--ide <launcher> --profile <config-dir> --project <directory>',
+  '--new-window (project ensure: reuse the same project or open in a separate window)',
+  '--trust-project (project ensure --new-window: explicitly authorize trust for this exact project)',
   '--properties <idea.properties> --vm-options <file> (custom IDE profiles)',
   '--config <exact name or ID> --session <token> --request <request ID>',
   '--name <clone name> --summary <task summary> --branch <new task branch>',
@@ -50,11 +52,16 @@ export function parseCLI(argv) {
   options['allow-user-breakpoint'] = { type: 'boolean' };
   options['confirm-local-merge'] = { type: 'boolean' };
   options['use-current-branches'] = { type: 'boolean' };
+  options['new-window'] = { type: 'boolean' };
+  options['trust-project'] = { type: 'boolean' };
   const parsed = parseArgs({ args: argv, options, allowPositionals: true, strict: true });
   if (parsed.values.help || !parsed.positionals.length) return { help: true };
   const operation = parsed.positionals.join('.');
   if (!commands.has(operation)) throw new OpsError('UNKNOWN_COMMAND', '未知命令：' + operation);
   const v = parsed.values;
+  if (v['new-window'] && operation !== 'project.ensure') throw new OpsError('INVALID_ARGUMENT', '--new-window 仅用于 project ensure');
+  if (v['trust-project'] && (!v['new-window'] || !v.project || !path.isAbsolute(v.project)))
+    throw new OpsError('INVALID_ARGUMENT', '--trust-project 需要 project ensure --new-window 和已授权项目的绝对路径');
   const number = (name, fallback, min, max) => {
     const value = v[name] === undefined ? fallback : Number(v[name]);
     if (!Number.isSafeInteger(value) || value < min || value > max) throw new OpsError('INVALID_ARGUMENT', name + ' 超出范围');
@@ -74,7 +81,7 @@ export function parseCLI(argv) {
   return {
     operation, timeout: number('timeout-ms', 30000, 500, 300000),
     target: { ide: v.ide, profile: v.profile, project: v.project, properties: v.properties, vmOptions: v['vm-options'], dataDir: v['data-dir'] },
-    requestId: v['request-id'], patchFile: v.patch,
+    requestId: v['request-id'], patchFile: v.patch, newWindow: v['new-window'] === true, trustProject: v['trust-project'] === true,
     args: {
       config: v.config, session: v.session, request: v.request, name: v.name, summary: v.summary, branch: v.branch, revision: v.revision,
       file: v.file, line: v.line === undefined ? undefined : number('line', 1, 1, 10000000),
@@ -128,9 +135,11 @@ export async function main(argv = process.argv.slice(2)) {
       catch { throw new OpsError('INVALID_PATCH_JSON', '配置修改文件不是有效 JSON；为保护凭据，不输出解析原文'); }
     }
     const target = await resolveTarget(command.target);
+    if (command.trustProject && path.relative(command.target.project, target.project) !== '')
+      throw new OpsError('TRUST_PATH_MISMATCH', '项目路径被重定向，不授予信任');
     const bridge = new Bridge(target, { timeout: command.timeout });
     let result;
-    if (command.operation === 'project.ensure') result = await bridge.ensureProject();
+    if (command.operation === 'project.ensure') result = await bridge.ensureProject(command);
     else if (command.operation === 'attempt.show') {
       if (!command.args.request) throw new OpsError('REQUEST_REQUIRED', 'attempt show 需要 --request');
       if (!target.pid) {
