@@ -718,6 +718,45 @@ test("mine-sessions 基于 T3 nativeThreadRef 对 Codex/Claude 去重，过滤�
   assert.deepEqual(res.skillUsage, []);
   const mainSessionPrompts = JSON.stringify(res);
   assert.equal(mainSessionPrompts.includes("sk-1234567890abcdef12345"), false);
+  assert.equal(res.repeatedFailures[0].errorType, "unknown");
+
+  // Replay actual shell/result shapes. Only the diagnostic class may leave the output.
+  const extra = new DatabaseSync(dbPath);
+  const addFailure = extra.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?,?,?,?,?,?,?,?)");
+  const commands = [
+    ["/bin/zsh -lc \"source '/a path/env.sh' && python3 - <<'PY'\\npass\\nPY\"", "SyntaxError: private-detail"],
+    ["/bin/zsh -lc 'python3 -c ...'", "requests.exceptions.ReadTimeout: private-detail"],
+    ["python3 /private-detail.py", "SyntaxError: private-detail\nrequests.exceptions.ReadTimeout: private-detail"],
+    ["python3 -", "private-detail"],
+    ["python3 -", null],
+  ];
+  for (const [i, [input, output]] of commands.entries()) {
+    addFailure.run("failure-" + i, "t-main", "r4", 20 + i, "command_execution", "failed", nowIso,
+      JSON.stringify({ input, output, exitCode: 1 }));
+  }
+  extra.close();
+  const codex = (timestamp, payload) => JSON.stringify({type: "response_item", timestamp, payload});
+  await writeFile(path.join(codexDir, "cross-window.jsonl"), [
+    JSON.stringify({ type: "session_meta", timestamp: before, payload: { id: "cross-window", cwd: "/repo/app" } }),
+    codex(before, {type: "function_call", name: "exec_command", call_id: "c", arguments: JSON.stringify({cmd: "bash -lc 'python3 -'"})}),
+    codex(nowIso, {type: "message", role: "user", content: "Build"}),
+    codex(nowIso, {type: "function_call_output", call_id: "c", output: "Chunk ID: abc\r\nWall time: 1 seconds\r\nProcess exited with code 1\r\nOutput:\r\nSyntaxError: private-detail"}),
+    codex(nowIso, {type: "function_call_output", call_id: "ok", output: "Exit code: 0\nOutput:\nExit code: 1\nTypeError: private-detail"}),
+    codex(nowIso, {type: "function_call_output", call_id: "ok2", output: "Chunk ID: def\nWall time: 2 seconds\nProcess exited with code 0\nOutput:\nProcess exited with code 1\nTypeError: private-detail"}),
+  ].join("\n"));
+  const claude = content => ({ sessionId: "claude-errors", isSidechain: false, cwd: "/repo/app", timestamp: nowIso, message: { content } });
+  await writeFile(path.join(claudeDir, "errors.jsonl"), [
+    {type: "user", ...claude("Build")},
+    {type: "assistant", ...claude([{type: "tool_use", id: "cmd", name: "Bash", input: {command: '"C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command "python3 -"' }}])},
+    {type: "user", ...claude([{type: "tool_result", tool_use_id: "cmd", is_error: true, content: [{type:"text", text:"SyntaxError: private-detail"}]}])},
+  ].map(o => JSON.stringify(o)).join("\n"));
+  const replay = mineSessions({ t3DbPath: dbPath, codexDir, claudeDir, since: "2026-11-19", until: "2026-11-21T00:00:00Z" });
+  assert.equal(replay.topFrictionSessions.find(s => s.sessionId === "cross-window").failedTools, 1);
+  const python = replay.repeatedFailures.filter(f => f.command === "python3");
+  assert.deepEqual(python.map(f => [f.errorType, f.count, f.sessionCount]), [
+    ["SyntaxError", 3, 3], ["ReadTimeout", 2, 1], ["unknown", 2, 1],
+  ]);
+  assert.ok(!JSON.stringify(replay).includes("private-detail"));
 });
 
 test("mine-sessions 按事件截取跨窗口的 CLI 日志，完整统计会话数并限制样本", async (t) => {

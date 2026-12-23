@@ -14,7 +14,6 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 const RETRO_SELF_NAMES = new Set(["yjx-retro", "yjx-retro-skill", "yjx-retro-sessions"]);
-const SUBAGENT_TOOLS = new Set(["Agent", "spawn_agent", "invoke_subagent", "delegate_task"]);
 const SECRET_RE = /\b(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{12,}|Bearer\s+[A-Za-z0-9._-]{16,})\b/gi;
 
 const CORRECTION_PATTERNS = [
@@ -84,33 +83,48 @@ function normalizePhrase(text) {
   return clean.toLowerCase().replace(/[0-9a-f]{7,}/g, "<id>").replace(/\s+/g, " ");
 }
 
-function extractCommandString(payload) {
-  if (!payload || typeof payload !== "object") return "";
-  if (typeof payload.command === "string" && payload.command.trim()) return payload.command;
-  const inp = payload.input;
-  if (typeof inp === "string" && inp.trim()) return inp;
-  if (inp && typeof inp === "object") {
-    for (const k of ["CommandLine", "command", "cmd", "Path", "path"]) {
-      if (typeof inp[k] === "string" && inp[k].trim()) {
-        return payload.toolName ? `${payload.toolName}: ${inp[k]}` : inp[k];
-      }
-    }
+function commandLabel(input, toolName) {
+  const cmd = typeof input === "string" ? input : input?.CommandLine ?? input?.command ?? input?.cmd;
+  if (typeof cmd !== "string" || !cmd.trim()) return oneLine(toolName || "unknown", 80);
+
+  // Same launchers as extract-session-evidence. Only skip simple setup lines;
+  // arbitrary pipelines and shell expressions are not parsed or executed.
+  let stripped = cmd.trim();
+  for (let i = 0; i < 2; i++) {
+    const inner = stripped.replace(
+      /^\s*(?:"(?:[^"]*[\\/])?(?:pwsh|powershell|bash|sh|zsh|cmd)(?:\.exe)?"|(?:[^"\s]*[\\/])?(?:pwsh|powershell|bash|sh|zsh|cmd)(?:\.exe)?)\s+(?:-NoProfile\s+)?(?:-Command|-lc|-c|\/c)\s+/i,
+      ""
+    );
+    if (inner === stripped) break;
+    stripped = inner.replace(/^['"]|['"]$/g, "").trim();
   }
-  return payload.toolName ? String(payload.toolName) : "";
+  stripped = stripped.replace(/^(?:(?:source|\.|cd|set)\s+[^;&|\r\n]+(?:&&|;|\r?\n)\s*)+/, "");
+  if (stripped.startsWith("@'")) return "pwsh-heredoc";
+  // Keep npm script identities, but never include arbitrary arguments, source paths or payloads.
+  const npm = stripped.match(/^npm\s+(run\s+[\w:.-]+|test|ci|install)(?=\s|$)/);
+  if (npm) return oneLine("npm " + npm[1], 80);
+  const exe = stripped.match(/^(?:"([^"]+)"|'([^']+)'|([^\s;|&]+))/);
+  const name = (exe?.[1] || exe?.[2] || exe?.[3] || "").split(/[\\/]/).pop().replace(/\.exe$/i, "");
+  return oneLine(/^[\w.-]+$/.test(name) ? name : toolName || "unknown", 80);
 }
 
-function normalizeCmdHead(cmd) {
-  let stripped = String(cmd ?? "")
-    .replace(/^\s*(?:"(?:[^"]*[\\/])?(?:pwsh|powershell|bash|sh|cmd)(?:\.exe)?"|(?:pwsh|powershell|bash|sh|cmd)(?:\.exe)?)\s+(?:-NoProfile\s+)?(?:-Command|-lc|-c|\/c)\s+/i, "")
-    .replace(/^['"]|['"]$/g, "")
-    .trim();
-  if (stripped.startsWith("@'")) {
-    const rest = stripped.slice(2).trim();
-    stripped = rest ? `pwsh-heredoc: ${rest}` : "pwsh-heredoc";
-  }
-  if (!stripped || stripped === "[object Object]") return null;
-  const parts = stripped.split(/\s+/).slice(0, 3);
-  return oneLine(parts.join(" "), 80);
+function failureType(output) {
+  // Never surface arbitrary error lines, module names or exception messages.
+  if (Array.isArray(output)) output = output.map(b => typeof b === "string" ? b : b?.text).join("\n");
+  if (typeof output !== "string") return "unknown";
+  const tail = output.slice(-8192);
+  const exception = /^(?:[\w$.]+\.)?(SyntaxError|IndentationError|NameError|ReferenceError|TypeError|ValueError|KeyError|IndexError|AttributeError|RuntimeError|JSONDecodeError|FileNotFoundError|PermissionError|ModuleNotFoundError|ImportError|AssertionError|TimeoutError|ReadTimeout|ConnectTimeout|ConnectionError|HTTPError|CalledProcessError)\s*:/gm;
+  let kind;
+  for (const m of tail.matchAll(exception)) kind = m[1];
+  if (kind) return kind;
+  if (/\b(?:ENOENT|No such file or directory)\b/i.test(tail)) return "FileNotFoundError";
+  if (/\b(?:EACCES|Permission denied)\b/i.test(tail)) return "PermissionError";
+  if (/\bcommand not found\b/i.test(tail)) return "CommandNotFound";
+  return "unknown";
+}
+
+function failure(command, output) {
+  return { command: command || "unknown", errorType: failureType(output) };
 }
 
 function isCorrectionPrompt(text) {
@@ -373,8 +387,8 @@ function summarizeT3Thread(th, cwd, items, sinceMs, untilMs, focus) {
         (typeof exitCode === "number" && exitCode !== 0);
       if (isErr) {
         failedTools++;
-        const head = normalizeCmdHead(extractCommandString(p));
-        if (head) failedCmds.push(head);
+        const input = p.command || (item.type === "dynamic_tool" && typeof p.input === "string" ? null : p.input);
+        failedCmds.push(failure(commandLabel(input, p.toolName), p.output ?? p.stderr));
       }
     } else if (item.type === "run_interrupt_request") {
       interrupts++;
@@ -425,6 +439,7 @@ function parseCodexSessionFile(filePath, { sinceMs, untilMs, filterCwdKey, t3Nat
   const sample = sampleHints(focus);
   const skillsSet = new Set();
   const failedCmds = [];
+  const toolCmdById = new Map();
   let totalTools = 0;
   let failedTools = 0;
   let lastTsMs = -Infinity;
@@ -462,14 +477,24 @@ function parseCodexSessionFile(filePath, { sinceMs, untilMs, filterCwdKey, t3Nat
       sample.call(obj.payload.name + " " + obj.payload.input, obj.payload.call_id);
     } else if (active && obj.type === "response_item" && obj.payload?.type === "custom_tool_call_output") {
       sample.result(obj.payload.call_id, obj.timestamp);
-    } else if (active && obj.type === "response_item" && obj.payload?.type === "function_call") {
-      totalTools++;
-      sample.call(obj.payload.name + " " + obj.payload.arguments, obj.payload.call_id);
-    } else if (active && obj.type === "response_item" && obj.payload?.type === "function_call_output") {
+    } else if (obj.type === "response_item" && obj.payload?.type === "function_call") {
+      const { name, arguments: args, call_id: id } = obj.payload;
+      if (id) toolCmdById.set(id, commandLabel(typeof args === "string" ? safeJson(args, {}) : args, name));
+      if (active) {
+        totalTools++;
+        sample.call(name + " " + args, id);
+      }
+    } else if (obj.type === "response_item" && obj.payload?.type === "function_call_output") {
+      const command = toolCmdById.get(obj.payload.call_id);
+      toolCmdById.delete(obj.payload.call_id);
+      if (!active) continue;
       sample.result(obj.payload.call_id, obj.timestamp);
       const out = String(obj.payload.output || "");
-      if (/Exit code:\s*[1-9]\d*|Process exited with code [1-9]\d*/i.test(out)) {
+      // Parse the host status at the start only. Command output can itself contain logs.
+      const exit = out.match(/^(?:Chunk ID:[^\r\n]*\r?\n)?(?:Wall time:[^\r\n]*\r?\n)?(?:Exit code:|Process exited with code)[ \t]*(-?\d+)[ \t]*(?:\r?\n|$)/i);
+      if (exit && Number(exit[1]) !== 0) {
         failedTools++;
+        failedCmds.push(failure(command, out));
       }
     }
   }
@@ -547,11 +572,13 @@ function parseClaudeSessionFile(filePath, { sinceMs, untilMs, filterCwdKey, t3Na
         history.add(content, active);
       } else if (Array.isArray(content)) {
         for (const block of content) {
-          if (active && block?.type === "tool_result") sample.result(block.tool_use_id, obj.timestamp);
-          if (active && block?.type === "tool_result" && block.is_error) {
-            failedTools++;
-            const head = toolCmdById.get(block.tool_use_id);
-            if (head) failedCmds.push(head);
+          if (block?.type === "tool_result") {
+            if (active) sample.result(block.tool_use_id, obj.timestamp);
+            if (active && block.is_error) {
+              failedTools++;
+              failedCmds.push(failure(toolCmdById.get(block.tool_use_id), block.content));
+            }
+            toolCmdById.delete(block.tool_use_id);
           } else if (!obj.isCompactSummary && block?.type === "text" && block.text) {
             if (active) sample.scene(block.text, obj.timestamp);
             history.add(block.text, active);
@@ -568,12 +595,7 @@ function parseClaudeSessionFile(filePath, { sinceMs, untilMs, filterCwdKey, t3Na
           if (active && block.name === "Skill" && block.input?.skill) {
             skillsSet.add(String(block.input.skill));
           }
-          if (block.id && block.name === "Bash" && block.input?.command) {
-            const head = normalizeCmdHead(block.input.command);
-            if (head) toolCmdById.set(block.id, head);
-          } else if (block.id && SUBAGENT_TOOLS.has(block.name)) {
-            toolCmdById.set(block.id, block.name);
-          }
+          if (block.id) toolCmdById.set(block.id, commandLabel(block.input, block.name));
         }
       }
     }
@@ -715,11 +737,12 @@ export function mineSessions({
     for (const sk of s.skillsUsed) {
       skillCounts.set(sk, (skillCounts.get(sk) || 0) + 1);
     }
-    for (const cmd of s.failedCmds) {
-      const cur = cmdFailClusters.get(cmd) || { command: cmd, count: 0, sessions: new Set() };
+    for (const { command, errorType } of s.failedCmds) {
+      const key = JSON.stringify([command, errorType]);
+      const cur = cmdFailClusters.get(key) || { command, errorType, count: 0, sessions: new Set() };
       cur.count++;
       cur.sessions.add(s.sessionId);
-      cmdFailClusters.set(cmd, cur);
+      cmdFailClusters.set(key, cur);
     }
     const seenInSession = new Set();
     for (const p of s.userPrompts) {
@@ -742,7 +765,7 @@ export function mineSessions({
     .filter((v) => v.count >= 2)
     .sort((a, b) => b.count - a.count)
     .slice(0, 15)
-    .map((v) => ({ command: v.command, count: v.count, sessionCount: v.sessions.size, sessions: [...v.sessions].slice(0, 8) }));
+    .map((v) => ({ command: v.command, errorType: v.errorType, count: v.count, sessionCount: v.sessions.size, sessions: [...v.sessions].slice(0, 8) }));
 
   const reviewSamples = selectReviewSamples(allSessions, top);
   const topFrictionSessions = [...allSessions]
@@ -818,7 +841,7 @@ function formatMarkdown(res) {
   }
   lines.push("", `## Repeated Command Failures (${res.repeatedFailures.length})`);
   for (const f of res.repeatedFailures) {
-    lines.push(`- \`${f.command}\`: ${f.count} hits across ${f.sessionCount} session(s)`);
+    lines.push(`- \`${f.command}\` (${f.errorType}): ${f.count} hits across ${f.sessionCount} session(s)`);
   }
   lines.push("", `## Repeated Human Phrases (${res.repeatedPhrases.length})`);
   for (const p of res.repeatedPhrases) {
