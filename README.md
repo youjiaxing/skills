@@ -33,7 +33,6 @@ npx skills add youjiaxing/skills --skill yjx-grill
 | `wayfinder` | **`yjx-wayfinder`** | **解决跨 Session 上下文爆炸与虚假发票**：构建轻量决策地图（Map as Index），仅实例化当前无阻塞的 Frontier 票；支持决策划线作废；闭环时自动将碎片化决策合成最终交付物。 |
 | `setup-matt-pocock-skills` (Local) | **`yjx-local-tracker-setup`**<br>**`yjx-local-kanban`** | **规范完成语义与只读可视化**：将完成真源对齐为 `Status: resolved`（`+resolved-v1` 协议）；提供零依赖的人类看板、完整 JSON 依赖图与 Mermaid 拓扑。 |
 | `implement` | **`yjx-implement`** | **解决五行裸指令、资产绕行、绿灯造假与过度测试**：遵循资产复用阶梯优先复用既有统一封装（如 `pkg/time`）；严禁私自删改断言伪造绿灯；可读性高于可测试性，禁止为 Mock 滥造伪接口；Pre-flight 基线勘测防历史旧账背锅；梯度验证梯杜绝全量测试卡死；严格服从项目治理，兼容多工单追溯。 |
-| *(DingTalk 轨缺失)* | **`yjx-dingtalk`** | **只读解析本机钉钉缓存**：会话查找、按时间范围读取、关键词搜索、消息上下文展开，并尽力复用已有图片 OCR；严格只读共享、不重启客户端、不注入，撤回正文全通道默认隐藏。 |
 | *(GitHub 轨缺失)* | **`yjx-gh-kanban`** | **原生扩展至 GitHub Issues 只读看板**：通过 `gh` CLI 统一解析 GitHub Issues 原生 `parent` 与 `blockedBy` 依赖树，提供终端依赖树与机器 JSON 契约。 |
 
 ---
@@ -93,7 +92,6 @@ npx skills add youjiaxing/skills --skill yjx-grill
 
 ### 5. 本机钉钉只读解析
 
-- **`yjx-dingtalk`**：只在用户明确要求查询钉钉时手动调用。以共享只读方式读取本机客户端已缓存的数据库与 WAL，现场推导 V3 密钥且不落盘；副本默认存于 `~/.yjx-dingtalk/`。不关闭或重启钉钉，不注入、不读进程内存，不改钉钉数据。撤回消息只输出元数据。真实数据验证目前仅覆盖 Windows（钉钉 9.0.1），macOS/Linux 的客户端兼容性仍属验收工作。
 ### 6. 会话复盘与多会话能力挖掘
 
 - **[`yjx-retro`](skills/yjx-retro/SKILL.md)**：手动复盘单次任务的过程改进与知识收获，包括无错误时获得的认识，并检查相关子代理、side chat 与 fork 区段。知识先核已有真源，按需检查冲突、重验与后续使用入口；过程改进保留落地回查与跨会话台账。默认只提建议，获明确授权后实施。
