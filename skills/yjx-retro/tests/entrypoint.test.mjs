@@ -1666,3 +1666,40 @@ test("extract-session-evidence --supplement-rollout enforces ordinal/time inters
     true
   );
 });
+
+test("retro-ledger expands leading tilde paths in checkEntryFiles", () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "retro-tilde-"));
+  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "retro-home-"));
+  const prevHome = process.env.HOME;
+  const prevUserProfile = process.env.USERPROFILE;
+  const relExisting = "probe-existing";
+  const absExisting = path.join(fakeHome, relExisting);
+  fs.mkdirSync(absExisting, { recursive: true });
+  process.env.HOME = fakeHome;
+  process.env.USERPROFILE = fakeHome;
+  try {
+    recordDecision({
+      stateDir,
+      scope: "global",
+      cwd: fakeHome,
+      patternKey: "tilde-existing-and-missing",
+      decision: "applied",
+      summary: "Verify tilde expansion in checkEntryFiles",
+      target: `~/${relExisting}, ~/${relExisting}-missing`,
+      sessionId: "s-tilde",
+      nowIso: "2026-12-25T08:00:00Z",
+    });
+    const out = queryLedger({ stateDir, scope: "global", cwd: fakeHome });
+    const entry = out.followThrough.find((f) => f.patternKey === "tilde-existing-and-missing");
+    assert.ok(entry);
+    assert.deepEqual(entry.missingFiles, [`~/${relExisting}-missing`]);
+    assert.deepEqual(entry.unverifiedFiles, []);
+  } finally {
+    if (prevHome === undefined) delete process.env.HOME;
+    else process.env.HOME = prevHome;
+    if (prevUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = prevUserProfile;
+    fs.rmSync(fakeHome, { recursive: true, force: true });
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});

@@ -301,7 +301,12 @@ function qualifyRelPathsForCrossRootMerge(prevFiles, prevBaseRoot, nextBaseRoot)
   if (nextBaseRoot && normalizeComparableAbs(prevBaseRoot) === normalizeComparableAbs(nextBaseRoot)) {
     return prevFiles;
   }
-  return prevFiles.map((f) => (isAnyAbsolutePath(f) ? f : path.resolve(prevBaseRoot, f)));
+  return prevFiles.map((f) => {
+    if (isAnyAbsolutePath(f) || (typeof f === "string" && (f === "~" || f.startsWith("~/") || f.startsWith("~\\")))) {
+      return f;
+    }
+    return path.resolve(prevBaseRoot, f);
+  });
 }
 
 function daysBetween(isoA, isoB) {
@@ -883,12 +888,22 @@ export function markFollowThrough({
   });
 }
 
+function expandHomePath(raw) {
+  if (typeof raw !== "string") return raw;
+  if (raw === "~") return os.homedir();
+  if (raw.startsWith("~/") || raw.startsWith("~\\")) {
+    return path.join(os.homedir(), raw.slice(2));
+  }
+  return raw;
+}
+
 function checkEntryFiles(files, scope, entryBaseRoot, fallbackCwd, extraGlobalRoots = []) {
   const missing = [];
   const unverified = [];
   for (const rel of files || []) {
-    if (path.isAbsolute(rel)) {
-      if (!fs.existsSync(rel)) missing.push(rel);
+    const expanded = expandHomePath(rel);
+    if (path.isAbsolute(expanded)) {
+      if (!fs.existsSync(expanded)) missing.push(rel);
       continue;
     }
     if (scope === "global") {
@@ -897,16 +912,16 @@ function checkEntryFiles(files, scope, entryBaseRoot, fallbackCwd, extraGlobalRo
           [entryBaseRoot, fallbackCwd, SKILLS_REPO_ROOT, ...extraGlobalRoots],
           200
         );
-        if (!fallbackRoots.some((root) => fs.existsSync(path.resolve(root, rel)))) {
+        if (!fallbackRoots.some((root) => fs.existsSync(path.resolve(root, expanded)))) {
           missing.push(rel);
         }
       } else {
-        const candidate = path.resolve(fallbackCwd || process.cwd(), rel);
+        const candidate = path.resolve(fallbackCwd || process.cwd(), expanded);
         if (!fs.existsSync(candidate)) unverified.push(rel);
       }
       continue;
     }
-    const candidate = path.resolve(entryBaseRoot || fallbackCwd || process.cwd(), rel);
+    const candidate = path.resolve(entryBaseRoot || fallbackCwd || process.cwd(), expanded);
     if (!fs.existsSync(candidate)) missing.push(rel);
   }
   return { missing, unverified };
