@@ -1010,6 +1010,31 @@ test("health-check 覆盖 references/*.md 断链、同/跨文件 GFM 标题锚�
   );
 });
 
+test("health-check 识别显式锚点，排除示例、注释和同名非锚点属性", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "yjx-health-html-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const ids = ["animatic", "中文", "missing", "inline", "comment", "fenced", "tilde", "attr", "indent", "quote", "span"];
+  await writeFile(path.join(root, "AGENTS.md"),
+    ['```inline```', ...ids.map(id => `[link](guide.md#${encodeURIComponent(id)})`)].join("\n"));
+  await writeFile(path.join(root, "guide.md"), [
+    '<a id="animatic"></a>',
+    "<a class='link' name='中文'></a>",
+    '`<a id="inline"></a>`',
+    '<!-- <a id="comment"></a> -->',
+    "```html", '<a id="fenced"></a>', "```",
+    "~~~html", '<a id="tilde"></a>', "~~~",
+    '<a data-id="attr"></a>',
+    "",
+    '    <a id="indent"></a>',
+    "> ```html", '> <a id="quote"></a>', "> ```",
+    '```<a id="span"></a>```',
+  ].join("\n"));
+
+  const { findings } = runHealthCheck({ rootDir: root });
+  assert.deepEqual(findings.filter(f => f.type === "dead_anchor").map(f => f.detail),
+    ids.slice(2).map(id => `Missing anchor '#${id}' in 'guide.md'`));
+});
+
 test("mixed selection includes low-friction contrasts before cutoff without doubling the budget", () => {
   const row = (sessionId, frictionScore, hints = {}) => ({
     sessionId, source: "t3", frictionScore, hints, humanTurns: 1, updatedAt: "2026-01-01",

@@ -162,30 +162,36 @@ function tableCells(line) {
   return cells;
 }
 
+const preserveLines = (match) => "\n".repeat(match.split(/\r?\n/).length - 1);
+
+function stripCodeBlocksAndComments(text) {
+  let fence;
+  return text.replace(/<!--[\s\S]*?-->/g, preserveLines).split(/\r?\n/).map(line => {
+    const content = line.replace(/^(?: {0,3}>[ \t]?)+/, "");
+    const quoted = content !== line;
+    if (fence?.quoted && !quoted) fence = undefined;
+    const marker = content.trim().match(/^(`{3,}|~{3,})(.*)$/);
+    if (fence) {
+      if (marker && quoted === fence.quoted && marker[1].startsWith(fence.opener) && !marker[2].trim()) fence = undefined;
+      return "";
+    }
+    // Backtick info strings cannot contain backticks (e.g. an inline code span).
+    if (!marker || (marker[1][0] === "`" && marker[2].includes("`"))) return line;
+    fence = { opener: marker[1], quoted };
+    return "";
+  }).join("\n");
+}
+
 function denseProseStats(text) {
-  const preserveLines = (match) => "\n".repeat(match.split(/\r?\n/).length - 1);
-  const lines = text.replace(FRONTMATTER, preserveLines)
-    .replace(/<!--[\s\S]*?-->/g, preserveLines)
-    .split(/\r?\n/);
+  const lines = stripCodeBlocksAndComments(text.replace(FRONTMATTER, preserveLines)).split("\n");
   const separator = /^\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?$/;
   const blockStart = /^(?:#{1,6}(?:\s|$)|>|(?:[-+*]|\d{1,9}[.)])(?:\s|$)|(?:(?:-\s*){3,}|(?:_\s*){3,}|(?:\*\s*){3,})$|<\/?(?:div|p|table|pre|section|ul|ol|blockquote)\b)/i;
-  let fence;
   let inTable = false;
   let count = 0;
   let max = 0;
   let line = 0;
   for (let i = 0; i < lines.length; i++) {
     const trimmed = lines[i].trim();
-    const marker = trimmed.match(/^(`{3,}|~{3,})(.*)$/);
-    if (fence) {
-      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = undefined;
-      continue;
-    }
-    if (marker) {
-      fence = marker[1];
-      inTable = false;
-      continue;
-    }
     // Keep visible text in tables; delimiter rows are formatting only.
     if (!trimmed || blockStart.test(trimmed)) inTable = false;
     if (!trimmed || separator.test(trimmed)) {
@@ -213,10 +219,6 @@ function denseProseStats(text) {
   return { count, max, line };
 }
 
-function stripCodeBlocksAndComments(text) {
-  return text.replace(/```[\s\S]*?```/g, "").replace(/<!--[\s\S]*?-->/g, "");
-}
-
 function toGfmBaseSlug(rawHeading) {
   // Match GitHub-slugger behavior: preserve intraword '_' (e.g. snake_case/filenames in code spans)
   // and preserve 1:1 spaces as '-' after stripping punctuation (e.g. "a / b" -> "a--b").
@@ -233,13 +235,20 @@ function toGfmBaseSlug(rawHeading) {
     .replace(/ /g, "-");
 }
 
-function getHeadingAnchors(filePath, cache) {
+function getMarkdownAnchors(filePath, cache) {
   if (cache.has(filePath)) return cache.get(filePath);
   const raw = fs.readFileSync(filePath, "utf8");
   const cleaned = stripCodeBlocksAndComments(raw);
   const counts = new Map();
   const anchors = new Set();
   for (const line of cleaned.split(/\r?\n/)) {
+    // Explicit HTML anchors do not affect GFM's duplicate heading suffixes.
+    const prose = /^(?: {4}|\t)/.test(line) ? "" : line.replace(/(`+).*?\1/g, "");
+    for (const [tag] of prose.matchAll(/<a\s+[^>]*>/gi)) {
+      for (const [, value] of tag.matchAll(/\s(?:id|name)\s*=\s*["']([^"']+)["']/gi)) {
+        anchors.add(value.toLowerCase());
+      }
+    }
     const m = line.match(/^#{1,6}\s+(.+?)\s*$/);
     if (!m) continue;
     const base = toGfmBaseSlug(m[1]);
@@ -294,7 +303,7 @@ function checkRelativeLinks(text, filePath, rootDir, anchorCache) {
 
     if (rawHash && resolvedTarget.toLowerCase().endsWith(".md") && !/^L\d+(?:-L?\d+)?$/i.test(rawHash)) {
       const expectedAnchor = decodeHash(rawHash).toLowerCase();
-      const anchors = getHeadingAnchors(resolvedTarget, anchorCache);
+      const anchors = getMarkdownAnchors(resolvedTarget, anchorCache);
       if (!anchors.has(expectedAnchor)) {
         issues.push({ type: "dead_anchor", detail: `Missing anchor '#${rawHash}' in '${path.relative(rootDir, resolvedTarget).replace(/\\/g, "/")}'` });
       }
