@@ -757,6 +757,149 @@ test("mine-sessions 基于 T3 nativeThreadRef 对 Codex/Claude 去重，过滤�
     ["SyntaxError", 3, 3], ["ReadTimeout", 2, 1], ["unknown", 2, 1],
   ]);
   assert.ok(!JSON.stringify(replay).includes("private-detail"));
+
+  // Thread creators and individual senders can differ in both directions.
+  const mixed = new DatabaseSync(dbPath);
+  const thread = mixed.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,NULL,?)");
+  const item = mixed.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?,?,?,?,?,?,?,?)");
+  const add = (id, createdBy) => thread.run(id, "p1", id, "codex", before, after, JSON.stringify({createdBy}));
+  const prompt = (id, n, data) => item.run(id + n, id, id + n, n, "user_message", "completed", nowIso, JSON.stringify(data));
+  const automated = "重新检查 automated workflow detail";
+  const manual = "重新检查 manual verification";
+  for (let i = 0; i < 20; i++) {
+    const id = "batch-" + i;
+    add(id, "system");
+    prompt(id, 1, {text: automated});
+    prompt(id, 2, {text: automated});
+    item.run(id + "-fail", id, id + 2, 3, "command_execution", "failed", nowIso, '{"command":"npm test","exitCode":1}');
+  }
+  add("handoff", "agent");
+  prompt("handoff", 1, {text: automated, creationSource: "mcp"});
+  prompt("handoff", 2, {text: manual, creationSource: "mobile"});
+  add("interactive", "user");
+  prompt("interactive", 1, {text: manual, createdBy: "user"});
+  prompt("interactive", 2, {text: automated, senderThreadId: "handoff"});
+  mixed.close();
+  const grouped = mineSessions({t3DbPath: dbPath, sources: ["t3"], scenes: ["automated"], since: before, until: after});
+  assert.equal(grouped.disuseEvidence.sufficient, false);
+  assert.deepEqual(grouped.repeatedPhrases.map(p => [p.sample, p.sessionCount]), [[manual, 2]]);
+  assert.deepEqual(grouped.counts.origins.workflow, {sessions:20, humanTurns:0, corrections:0, failedTools:20});
+  assert.equal(grouped.reviewSamples.find(s => s.sessionId === "interactive").group, "quiet");
+  assert.ok(grouped.reviewSamples.every(s => !s.sessionId.startsWith("batch-") && s.sessionId !== "handoff"));
+  assert.deepEqual(grouped.agentSamples.map(s => s.sessionId), ["handoff"]);
+  assert.equal(grouped.counts.origins.agent.corrections, 1);
+  assert.equal(grouped.counts.origins.agent.humanTurns, 1);
+  assert.equal(grouped.workflowSamples.length, 10);
+  assert.ok(grouped.repeatedFailures.some(f => f.command === "npm test" && f.count === 20));
+  const batch = grouped.topFrictionSessions.find(s => s.origin === "workflow");
+  assert.equal(batch.frictionScore, 5);
+  assert.equal(batch.corrections, 0);
+
+  // Join T3 to its own Codex turn only. The same command in a scheduled run,
+  // after compaction, or in a different run must not become a duplicate.
+  const data = new DatabaseSync(dbPath);
+  const insert = data.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?,?,?,?,?,?,?,?)");
+  const providerThreadId = "provider-thread:provider:codex:native-thread:codex-in-t3";
+  const cmd = (n, run, input, output, exitCode = 0) => insert.run(
+    "dx" + n, "t-main", run, n, "command_execution", exitCode ? "failed" : "completed", nowIso,
+    JSON.stringify({providerThreadId, providerTurnId: "provider-turn:provider:codex:native-turn:" + run, input, output, exitCode})
+  );
+  const missing = "rg: private-detail: 系统找不到指定的文件。 (os error 2)";
+  cmd(101, "x", "rg x a; git status", missing);
+  cmd(102, "x", "rg x a", missing, 2);
+  cmd(103, "x", "rg 'x|y' a | Select-Object -First 5", "", 1);
+  cmd(104, "x", "rg x; npm test", "", 1);
+  cmd(105, "x", "git status", "private-detail");
+  cmd(106, "x", "git status", "private-detail");
+  insert.run("cut", "t-main", "x", 107, "compaction", "completed", nowIso, "{}");
+  cmd(108, "x", "git status", "private-detail");
+  cmd(109, "y", "git status", "private-detail");
+  cmd(110, "r-sched", "rg x a", missing, 2);
+  cmd(111, "y", "rg x a", missing, 2);
+  cmd(112, "y", "rg x a", missing, 2);
+  cmd(113, "y", "git diff", "");
+  cmd(114, "y", "git diff", "");
+  data.close();
+  const usage = (turn_id, response_id, timestamp = nowIso) => ({
+    type: "token_usage_record", timestamp, payload: {turn_id, response_id,
+      usage: {input_tokens: 200, cached_input_tokens: 80, output_tokens: 25}},
+  });
+  const visible = (call_id) => ({type:"response_item", timestamp:nowIso,
+    payload:{type:"custom_tool_call_output", call_id, output:[{type:"text", text:"abc"}]}});
+  const turn = turn_id => ({type:"turn_context", timestamp:nowIso, payload:{turn_id}});
+  await writeFile(path.join(codexDir, "codex-in-t3.jsonl"), [
+    {type:"session_meta",payload:{id:"codex-in-t3", cwd:"/repo/app"}},
+    turn("x"), visible("c"), usage("x","a"), usage("x","a"), usage("y","b",before),
+    turn("r-sched"), visible("d"), usage("r-sched","b"), usage("unknown","c"),
+  ].map(x=>JSON.stringify(x)).join("\n"));
+  const opts = {t3DbPath:dbPath, codexDir, claudeDir, since:"2026-11-19", until:after, sources:["t3"]};
+  const {diagnostics, ...unchanged} = mineSessions({...opts, diagnosticSessions:["t-main","absent"]});
+  assert.deepEqual(unchanged, mineSessions(opts));
+  assert.equal(diagnostics.unmatched, 1);
+  assert.equal(diagnostics.sessions, 1);
+  const d = diagnostics.totals;
+  assert.equal(d.rgPathErrors, 4);
+  assert.equal(d.partialPathErrors, 1);
+  assert.equal(d.rgNoMatchCandidates, 1);
+  assert.equal(d.repeatedSuccess, 1);
+  assert.equal(d.repeatedFailure, 1);
+  assert.equal(d.modelResults, 1);
+  assert.equal(d.modelTextChars, 3);
+  assert.deepEqual([d.requests,d.input,d.cached,d.output,d.runsWithUsage], [1,200,80,25,1]);
+  assert.ok(!JSON.stringify(diagnostics).includes("private-detail"));
+  for (const source of ["codex", "claude"]) {
+    const cli = {...opts, sources:[source]};
+    const {diagnostics: details, ...normal} = mineSessions({...cli, diagnostics:true});
+    assert.deepEqual(normal, mineSessions(cli));
+    assert.ok(normal.counts.dedupedByT3 > 0);
+    assert.equal(details.sessions, normal.counts.totalKept);
+    assert.equal(details.totals.hostCalls, 0);
+  }
+});
+
+test("standalone diagnostics separate model receipts, command results and streaming usage", async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "retro-诊断 "));
+  t.after(() => rm(root, {recursive:true, force:true}));
+  const codexDir = path.join(root, "cx"), claudeDir = path.join(root, "cl");
+  await mkdir(codexDir);
+  await mkdir(claudeDir);
+  const timestamp = "2026-11-20T10:00:00Z";
+  const save = (dir, entries) => writeFile(path.join(dir,"session.jsonl"),
+    entries.map(x=>JSON.stringify({timestamp,...x})).join("\n"));
+  const item = payload => ({type:"response_item",payload});
+  const shell = (id, cmd, output, extra = {}) => [
+    item({type:"function_call",name:"exec_command",call_id:id,arguments:JSON.stringify({cmd,...extra})}),
+    item({type:"function_call_output",call_id:id,output}),
+  ];
+  const empty = "Chunk ID: abc\nWall time: 1 second\nProcess exited with code 0\nOriginal token count: 0\nOutput:\n";
+  await save(codexDir, [
+    {type:"session_meta",payload:{id:"cx",cwd:root}},
+    {type:"turn_context",payload:{turn_id:"turn"}},
+    item({type:"message",role:"user",content:"scan"}),
+    ...shell("c","rg x",empty.replace("code 0","code 1")),
+    ...shell("e1","git diff",empty),
+    ...shell("e2","git diff",empty),
+    ...shell("a","cat sample","Exit code: 0\nWall time: 1 seconds\nOutput:\n  a"),
+    ...shell("b","cat sample","Exit code: 0\nWall time: 1 seconds\nOutput:\na"),
+    ...shell("b2","cat sample","Exit code: 0\nOutput:\na",{max_output_tokens:500}),
+    ...shell("b3","cat sample","Exit code: 0\nOutput:\na",{workdir:"different"}),
+    {type:"token_usage_record",payload:{response_id:"r",usage:{input_tokens:15,output_tokens:5,cached_input_tokens:3}}},
+    {type:"token_usage_record",payload:{response_id:"bad",usage:{input_tokens:-1,output_tokens:2}}},
+  ]);
+  const message = (type, content, usage) => ({type,sessionId:"cl",cwd:root,isSidechain:false,
+    message:{id:"m",content,usage}});
+  await save(claudeDir, [
+    message("user","scan"),
+    message("assistant",[{type:"tool_use",id:"bash",name:"Bash",input:{command:"cat missing"}}],
+      {input_tokens:10,output_tokens:1}),
+    message("assistant",[],{input_tokens:10,cache_read_input_tokens:4,cache_creation_input_tokens:3,output_tokens:6}),
+    message("user",[{type:"tool_result",tool_use_id:"bash",content:"rg: file: No such file or directory",is_error:true}]),
+  ]);
+  const result = mineSessions({since:"2026-11-19",until:"2026-11-21",codexDir,claudeDir,t3DbPath:null,diagnostics:true});
+  const d = result.diagnostics.totals;
+  assert.deepEqual([d.commands,d.failed,d.rgNoMatchCandidates,d.pathErrors,d.modelResults], [8,2,1,1,8]);
+  assert.equal(d.repeatedSuccess, 1);
+  assert.deepEqual([d.requests,d.input,d.cached,d.output], [2,32,7,11]);
 });
 
 test("mine-sessions 按事件截取跨窗口的 CLI 日志，完整统计会话数并限制样本", async (t) => {

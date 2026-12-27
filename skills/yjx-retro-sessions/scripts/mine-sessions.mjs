@@ -12,6 +12,7 @@ import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
+import { commandStats, collectDiagnostics, diagnosticLines } from "./diagnostics.mjs";
 
 const RETRO_SELF_NAMES = new Set(["yjx-retro", "yjx-retro-skill", "yjx-retro-sessions"]);
 const SECRET_RE = /\b(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{12,}|Bearer\s+[A-Za-z0-9._-]{16,})\b/gi;
@@ -83,10 +84,7 @@ function normalizePhrase(text) {
   return clean.toLowerCase().replace(/[0-9a-f]{7,}/g, "<id>").replace(/\s+/g, " ");
 }
 
-function commandLabel(input, toolName) {
-  const cmd = typeof input === "string" ? input : input?.CommandLine ?? input?.command ?? input?.cmd;
-  if (typeof cmd !== "string" || !cmd.trim()) return oneLine(toolName || "unknown", 80);
-
+function unwrapCommand(cmd) {
   // Same launchers as extract-session-evidence. Only skip simple setup lines;
   // arbitrary pipelines and shell expressions are not parsed or executed.
   let stripped = cmd.trim();
@@ -98,7 +96,13 @@ function commandLabel(input, toolName) {
     if (inner === stripped) break;
     stripped = inner.replace(/^['"]|['"]$/g, "").trim();
   }
-  stripped = stripped.replace(/^(?:(?:source|\.|cd|set)\s+[^;&|\r\n]+(?:&&|;|\r?\n)\s*)+/, "");
+  return stripped;
+}
+
+function commandLabel(input, toolName) {
+  const cmd = typeof input === "string" ? input : input?.CommandLine ?? input?.command ?? input?.cmd;
+  if (typeof cmd !== "string" || !cmd.trim()) return oneLine(toolName || "unknown", 80);
+  const stripped = unwrapCommand(cmd).replace(/^(?:(?:source|\.|cd|set)\s+[^;&|\r\n]+(?:&&|;|\r?\n)\s*)+/, "");
   if (stripped.startsWith("@'")) return "pwsh-heredoc";
   // Keep npm script identities, but never include arbitrary arguments, source paths or payloads.
   const npm = stripped.match(/^npm\s+(run\s+[\w:.-]+|test|ci|install)(?=\s|$)/);
@@ -274,8 +278,10 @@ export function scanT3Database(dbPath, { sinceMs, untilMs, filterCwdKey, focus }
     const ptRows = db
       .prepare("SELECT provider_thread_id, payload_json FROM orchestration_v2_projection_provider_threads")
       .all();
+    const nativeByProvider = new Map();
     for (const r of ptRows) {
       const p = safeJson(r.payload_json, {});
+      if (focus?.diagnose) nativeByProvider.set(r.provider_thread_id, p.nativeThreadRef?.nativeId);
       for (const nid of extractNativeIdFromProviderThread(r.provider_thread_id, p)) {
         t3NativeIds.add(nid);
       }
@@ -320,11 +326,14 @@ export function scanT3Database(dbPath, { sinceMs, untilMs, filterCwdKey, focus }
       if (!pathMatchesCwd(cwd, filterCwdKey)) continue;
 
       const items = itemsStmt.all(th.thread_id);
-      const summary = summarizeT3Thread(th, cwd, items, sinceMs, untilMs, focus);
+      const origin = t3Origin(tPayload, th.thread_id) ?? "user";
+      const stats = focus?.diagnose?.(th.thread_id) ? commandStats(unwrapCommand) : null;
+      const summary = summarizeT3Thread(th, cwd, items, sinceMs, untilMs, focus, origin, stats, nativeByProvider);
       if (!summary) {
         droppedNoise++;
         continue;
       }
+      if (stats) summary.diagnostic = stats.data;
       sessions.push(summary);
     }
   } finally {
@@ -333,8 +342,19 @@ export function scanT3Database(dbPath, { sinceMs, untilMs, filterCwdKey, focus }
   return { t3NativeIds, sessions, droppedNoise, available: true };
 }
 
-function summarizeT3Thread(th, cwd, items, sinceMs, untilMs, focus) {
+function t3Origin(payload, id = "") {
+  if (payload.createdBy === "system" || id.startsWith("workflow:")) return "workflow";
+  if (payload.createdBy === "agent" || payload.creationSource === "mcp" || payload.senderThreadId) return "agent";
+  if (payload.createdBy === "user") return "user";
+  if (id.startsWith("mcp:launch:")) return "agent";
+  if (payload.creationSource === "web" || payload.creationSource === "mobile") return "user";
+  return null;
+}
+
+function summarizeT3Thread(th, cwd, items, sinceMs, untilMs, focus, origin, stats, nativeByProvider) {
+  // Preserve the original all-prompt score for comparison across scans.
   const history = promptHistory();
+  const human = promptHistory();
   const { userPrompts } = history;
   const sample = sampleHints(focus);
   const skillsSet = new Set();
@@ -355,6 +375,7 @@ function summarizeT3Thread(th, cwd, items, sinceMs, untilMs, focus) {
   }
 
   for (const item of items) {
+    if (item.type === "compaction") stats?.reset();
     if (item.run_id && scheduledRunIds.has(item.run_id)) continue;
     const ms = Date.parse(item.updated_at);
     if (!Number.isFinite(ms) || ms > untilMs) continue;
@@ -368,7 +389,10 @@ function summarizeT3Thread(th, cwd, items, sinceMs, untilMs, focus) {
       }
       const text = typeof p.text === "string" ? p.text : "";
       if (active) for (const s of extractSkillTagsAndTokens(text)) skillsSet.add(s);
-      if (active) sample.scene(text, item.turn_item_id);
+      const author = t3Origin(p) ?? origin;
+      // The first human reply can correct an earlier relay, even across the window boundary.
+      human.add(text, active && author === "user");
+      if (active && author === origin) sample.scene(text, item.turn_item_id);
       history.add(text, active);
     } else if (item.type === "command_execution" || item.type === "dynamic_tool") {
       if (String(item.turn_item_id || "").includes("workspace-preparation")) continue;
@@ -385,6 +409,13 @@ function summarizeT3Thread(th, cwd, items, sinceMs, untilMs, focus) {
         item.status === "failed" ||
         item.status === "error" ||
         (typeof exitCode === "number" && exitCode !== 0);
+      if (stats) {
+        stats.host(item, p, nativeByProvider.get(p.providerThreadId));
+        if (item.type === "command_execution") {
+          const done = ["completed", "succeeded"].includes(item.status) || exitCode === 0;
+          stats.command(p.command || p.input, p.output, p.stderr, exitCode, isErr, done, item.run_id, item.updated_at);
+        }
+      }
       if (isErr) {
         failedTools++;
         const input = p.command || (item.type === "dynamic_tool" && typeof p.input === "string" ? null : p.input);
@@ -402,25 +433,29 @@ function summarizeT3Thread(th, cwd, items, sinceMs, untilMs, focus) {
   const skillsUsed = [...skillsSet];
   if (isPureRetroSession(userPrompts, skillsUsed)) return null;
 
-  const frictionScore = (interrupts + errors) * 3 + failedTools * 2 + corrections * 3;
+  const toolScore = (interrupts + errors) * 3 + failedTools * 2;
   return {
     source: "t3",
+    origin,
     sessionId: th.thread_id,
     title: oneLine(th.title || userPrompts[0] || th.thread_id, 90),
     cwd,
     provider: th.default_provider || "t3",
     updatedAt: new Date(lastTsMs).toISOString(),
     hints: sample.hints,
-    humanTurns: userPrompts.length,
+    humanTurns: human.userPrompts.length,
+    promptCount: userPrompts.length,
     totalTools,
     failedTools,
-    corrections,
+    corrections: human.corrections,
+    promptCorrections: corrections,
     interrupts,
     errors,
-    frictionScore,
+    frictionScore: toolScore + corrections * 3,
+    reviewScore: toolScore + human.corrections * 3,
     skillsUsed,
     failedCmds,
-    userPrompts,
+    userPrompts: human.userPrompts,
   };
 }
 
@@ -676,8 +711,11 @@ export function mineSessions({
   sources = ["t3", "codex", "claude"],
   top = 10,
   signals = [], scenes = [],
+  diagnostics = false, diagnosticSessions = [],
   t3DbPath = path.join(os.homedir(), ".t3", "userdata", "statev2.sqlite"),
   codexDir = path.join(os.homedir(), ".codex", "sessions"),
+  archiveDir = codexDir === path.join(os.homedir(), ".codex", "sessions")
+    ? path.join(os.homedir(), ".codex", "archived_sessions") : null,
   claudeDir = path.join(os.homedir(), ".claude", "projects"),
   nowMs = Date.now(),
 } = {}) {
@@ -689,7 +727,9 @@ export function mineSessions({
 
   // Always collect T3 native IDs when t3DbPath exists so CLI sources can dedupe against T3.
   if (!Number.isSafeInteger(top) || top < 1) throw Error("Invalid --top");
-  const focus = { signals, scenes };
+  const requested = new Set(diagnosticSessions);
+  const diagnose = diagnostics || requested.size ? id => !requested.size || requested.has(id) : null;
+  const focus = { signals, scenes, diagnose: sourceSet.has("t3") ? diagnose : null };
   const t3Res = scanT3Database(t3DbPath, { sinceMs, untilMs, filterCwdKey, focus });
   const t3NativeIds = t3Res.t3NativeIds;
 
@@ -767,13 +807,30 @@ export function mineSessions({
     .slice(0, 15)
     .map((v) => ({ command: v.command, errorType: v.errorType, count: v.count, sessionCount: v.sessions.size, sessions: [...v.sessions].slice(0, 8) }));
 
-  const reviewSamples = selectReviewSamples(allSessions, top);
+  const byOrigin = { user: [], agent: [], workflow: [] };
+  for (const s of allSessions) byOrigin[s.origin ?? "user"].push(s);
+  const origins = Object.fromEntries(Object.entries(byOrigin).map(([name, rows]) => [name, {
+    sessions: rows.length,
+    humanTurns: rows.reduce((n, s) => n + s.humanTurns, 0),
+    corrections: rows.reduce((n, s) => n + s.corrections, 0),
+    failedTools: rows.reduce((n, s) => n + s.failedTools, 0),
+  }]));
+  const userSessions = byOrigin.user.filter(s => s.humanTurns > 0);
+  const reviewSamples = selectReviewSamples(userSessions.map(s => ({
+    ...s, frictionScore: s.reviewScore ?? s.frictionScore,
+  })), top);
+  const agentSamples = selectReviewSamples(byOrigin.agent, top);
+  const workflowSamples = selectReviewSamples(byOrigin.workflow, top);
   const topFrictionSessions = [...allSessions]
-    .filter((s) => s.frictionScore > 0 || s.humanTurns >= 4)
-    .sort((a, b) => b.frictionScore - a.frictionScore || b.humanTurns - a.humanTurns)
+    .filter((s) => s.frictionScore > 0 || (s.promptCount ?? s.humanTurns) >= 4)
+    .sort((a, b) => b.frictionScore - a.frictionScore ||
+      (b.promptCount ?? b.humanTurns) - (a.promptCount ?? a.humanTurns))
     .slice(0, top)
     .map((s) => ({
       source: s.source,
+      origin: s.origin ?? "user",
+      promptCount: s.promptCount ?? s.humanTurns,
+      promptCorrections: s.promptCorrections ?? s.corrections,
       sessionId: s.sessionId,
       filePath: s.filePath || null,
       title: s.title,
@@ -788,10 +845,10 @@ export function mineSessions({
       skillsUsed: s.skillsUsed,
     }));
 
-  const windowSufficientForDisuse = allSessions.length >= 20 && windowDays >= 7 && !filterCwdKey;
+  const windowSufficientForDisuse = userSessions.length >= 20 && windowDays >= 7 && !filterCwdKey;
   const disuseReason = windowSufficientForDisuse
     ? null
-    : `Window too narrow to propose skill retirement (kept=${allSessions.length}, days=${windowDays}${filterCwdKey ? ", scoped to cwd" : ""})`;
+    : `Window too narrow to propose skill retirement (user sessions=${userSessions.length}, days=${windowDays}${filterCwdKey ? ", scoped to cwd" : ""})`;
 
   return {
     window: {
@@ -803,6 +860,7 @@ export function mineSessions({
     },
     counts: {
       totalKept: allSessions.length,
+      origins,
       ...stats,
     },
     disuseEvidence: {
@@ -815,7 +873,12 @@ export function mineSessions({
     repeatedFailures,
     repeatedPhrases,
     reviewSamples,
+    agentSamples,
+    workflowSamples,
     topFrictionSessions,
+    ...(diagnose && { diagnostics: collectDiagnostics(allSessions.filter(s => diagnose(s.sessionId)), {
+      sinceMs, untilMs, codexDir, archiveDir, readJsonl, walkJsonlFiles, unwrapCommand, requested, top,
+    }) }),
   };
 }
 
@@ -827,17 +890,21 @@ function formatMarkdown(res) {
     `- Scope CWD: ${res.window.cwd ? `\`${res.window.cwd}\`` : "all projects"}`,
     `- Kept sessions: **${res.counts.totalKept}** (T3: ${res.counts.t3Kept}, Codex: ${res.counts.codexKept}, Claude: ${res.counts.claudeKept}) | Deduped by T3: ${res.counts.dedupedByT3} | Filtered noise: ${res.counts.droppedNoise}`,
     `- Disuse retirement allowed: \`${res.disuseEvidence.sufficient}\`${res.disuseEvidence.reason ? ` (${res.disuseEvidence.reason})` : ""}`,
+    ...Object.entries(res.counts.origins).map(([name, o]) =>
+      `- ${name}: ${o.sessions} sessions, ${o.humanTurns} human turns, ${o.corrections} human correction signals, ${o.failedTools} failed tools`),
     "",
     `## Top High-Friction Sessions (${res.topFrictionSessions.length})`,
   ];
   for (const s of res.topFrictionSessions) {
     lines.push(
-      `- [${s.source}] \`${s.sessionId}\` (score=${s.frictionScore}, turns=${s.humanTurns}, fails=${s.failedTools}, corr=${s.corrections}, int=${s.interrupts}, errors=${s.errors}) — ${s.title}${s.cwd ? ` (\`${s.cwd}\`)` : ""}`
+      `- [${s.source}/${s.origin}] \`${s.sessionId}\` (score=${s.frictionScore}, prompts=${s.promptCount}, fails=${s.failedTools}, all corr=${s.promptCorrections}, human corr=${s.corrections}, int=${s.interrupts}, errors=${s.errors}) — ${s.title}${s.cwd ? ` (\`${s.cwd}\`)` : ""}`
     );
   }
   lines.push("", "## Review candidates (shared budget, verify against source)");
-  for (const s of res.reviewSamples) {
-    lines.push("- [" + s.source + "] " + s.sessionId + " " + s.group + " " + JSON.stringify(s.hints));
+  for (const [origin, rows] of [["user", res.reviewSamples], ["agent", res.agentSamples], ["workflow", res.workflowSamples]]) {
+    for (const s of rows) {
+      lines.push("- [" + s.source + "/" + origin + "] " + s.sessionId + " " + s.group + " " + JSON.stringify(s.hints));
+    }
   }
   lines.push("", `## Repeated Command Failures (${res.repeatedFailures.length})`);
   for (const f of res.repeatedFailures) {
@@ -851,6 +918,7 @@ function formatMarkdown(res) {
   for (const sk of res.skillUsage.slice(0, 20)) {
     lines.push(`- \`${sk.name}\`: ${sk.sessions} session(s)`);
   }
+  if (res.diagnostics) lines.push(...diagnosticLines(res.diagnostics));
   return `${lines.join("\n")}\n`;
 }
 
@@ -863,6 +931,12 @@ function parseCliArgs(argv) {
     else if (a === "--until") opts.until = argv[++i];
     else if (a === "--cwd") opts.cwd = argv[++i];
     else if (a === "--sources") opts.sources = argv[++i].split(",");
+    else if (a === "--diagnostics") opts.diagnostics = true;
+    else if (a === "--diagnostic-session") {
+      const id = argv[++i]?.trim();
+      if (!id || id.startsWith("--")) throw Error("Missing --diagnostic-session ID");
+      (opts.diagnosticSessions ??= []).push(id);
+    }
     else if (a === "--signal" || a === "--scene") {
       const term = argv[++i]?.trim();
       if (!term || term.startsWith("--")) throw Error("Missing " + a + " term");
@@ -881,7 +955,7 @@ function parseCliArgs(argv) {
 function main() {
   const opts = parseCliArgs(process.argv.slice(2));
   if (opts.help) {
-    console.log("Usage: mine-sessions.mjs [--days 14] [--cwd <dir>] [--sources t3,codex,claude] [--top 10] [--signal tool-fragment] [--scene task-fragment] [--format md|json]");
+    console.log("Usage: mine-sessions.mjs [--days 14] [--cwd <dir>] [--sources t3,codex,claude] [--top 10] [--signal tool-fragment] [--scene task-fragment] [--diagnostics | --diagnostic-session ID ...] [--format md|json]");
     return;
   }
   const res = mineSessions(opts);
