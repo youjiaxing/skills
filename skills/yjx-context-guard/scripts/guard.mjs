@@ -84,7 +84,8 @@ export function run(q, temp, now = Date.now()) {
     return snapshot(dir,workspace,q,edit(q.body,q))
   }
   const thread = process.env.T3CODE_THREAD_ID || q.thread
-  requireThat(valid(thread) && (!q.thread || q.thread === thread),'missing or conflicting binding')
+  requireThat(valid(thread),'missing binding: supply thread using a reliable host thread ID or an explicit task binding')
+  requireThat(!q.thread || q.thread === thread,'conflicting binding: verify the current T3 thread and omit thread when T3CODE_THREAD_ID is set. Use source for inspect/restore snapshot paths')
   const key = hash(JSON.stringify([workspace,thread]))
   const file = path.join(dir,key+'.json')
   const lock = file+'.lock'

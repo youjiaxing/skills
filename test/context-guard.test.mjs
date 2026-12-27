@@ -19,6 +19,22 @@ function fixture(t) {
 function ref({task,version}) { return {task,version} }
 
 test.before(()=>{ delete process.env.T3CODE_THREAD_ID })
+test('host binding rejects a different thread without switching or overwriting records',t=>{
+  const {call}=fixture(t)
+  assert.throws(()=>call({op:'status'}),/missing binding/)
+  const saved=call({op:'save',body,control:'snapshot'})
+  const other=ref(call({...start,thread:'other'}))
+  process.env.T3CODE_THREAD_ID='host'
+  t.after(()=>{ delete process.env.T3CODE_THREAD_ID })
+  assert.deepEqual(call({op:'status'}),initial)
+  assert.throws(()=>call({op:'status',thread:saved.path}),/conflicting binding/)
+  assert.throws(()=>call({...other,thread:'other',op:'finish',control:'done'}),/conflicting binding/)
+  const current=ref(call({...initial,op:'restore',source:saved.path,sourceVersion:saved.version,goal:'B',control:'restored'}))
+  assert.deepEqual(ref(call({op:'status',thread:'host'})),current)
+  assert.equal(call({...current,op:'read',offset:0}).excerpt,body)
+  delete process.env.T3CODE_THREAD_ID
+  assert.deepEqual(ref(call({op:'status',thread:'other'})),other)
+})
 test('snapshot remains usable after cleanup and immutable after independent restore',t=>{
   const {call}=fixture(t)
   const a=ref(call({...start,thread:'a'},1))
