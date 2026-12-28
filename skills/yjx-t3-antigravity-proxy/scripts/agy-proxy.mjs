@@ -297,7 +297,7 @@ export async function runSetup(options = {}) {
     upstreamError = error?.message || String(error);
     if (!dryRun) {
       throw new Error(
-        `Cannot resolve upstream antigravity binary: ${upstreamError}. Ensure T3 Code has installed antigravity-acp or pass AGY_PROXY_UPSTREAM_BIN.`,
+        `Cannot resolve official standalone Antigravity binary: ${upstreamError}`,
       );
     }
   }

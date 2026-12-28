@@ -22,9 +22,11 @@ import {
   hashKey,
   loadConfig,
   normalizeConfig,
+  officialStandaloneBinaryPath,
   publishVariantAlias,
   readModelWindow,
   readSessionSelection,
+  resolveUpstreamBinary,
   writeFileAtomic,
   writeModelWindow,
 } from '../scripts/lib/store.mjs';
@@ -1534,5 +1536,43 @@ rl.on('line', (line) => {
     });
     assert.equal(emptyLower.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1');
     assert.equal(emptyLower.agy_cli_force_file_token_storage, undefined);
+  });
+});
+
+describe('official standalone upstream resolution', () => {
+  it('uses the official standalone Antigravity path by default', async () => {
+    const homeDir = await makeTempDir('agy-home-');
+    const env = process.platform === 'win32' ? { LOCALAPPDATA: homeDir } : {};
+    const expectedPath = officialStandaloneBinaryPath({
+      platform: process.platform,
+      env,
+      homeDir,
+    });
+    await mkdir(path.dirname(expectedPath), { recursive: true });
+    await writeFile(expectedPath, 'fake official standalone binary', 'utf8');
+
+    const resolved = await resolveUpstreamBinary({
+      t3Home: path.join(homeDir, 't3'),
+      platform: process.platform,
+      arch: process.arch,
+      env,
+    });
+
+    assert.equal(resolved.binaryPath, expectedPath);
+    assert.equal(resolved.source, 'official-standalone');
+    assert.equal(resolved.releaseId, null);
+  });
+
+  it('fails instead of falling back to the T3-managed ACP binary', async () => {
+    const homeDir = await makeTempDir('agy-home-');
+    const t3Home = path.join(homeDir, 't3');
+    const env = process.platform === 'win32' ? { LOCALAPPDATA: homeDir } : {};
+    const managedDir = path.join(t3Home, 'tools', 'antigravity-acp', `${process.platform}-${process.arch}`);
+    await mkdir(path.join(managedDir, 'versions', 'old-release'), { recursive: true });
+    await writeFileAtomic(path.join(managedDir, 'active.json'), JSON.stringify({ releaseId: 'old-release' }), 0o644);
+    await assert.rejects(
+      () => resolveUpstreamBinary({ t3Home, platform: process.platform, arch: process.arch, env }),
+      /Official standalone Antigravity binary not found/u,
+    );
   });
 });

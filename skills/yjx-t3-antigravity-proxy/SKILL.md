@@ -5,7 +5,7 @@ description: 管理 T3 Code 的 Antigravity ACP 上下文封顶代理（macOS �
 
 # T3 Antigravity 上下文封顶代理
 
-面向 T3 Code 的 `providers.antigravity.binaryPath` 独立 ACP stdio 代理，通过 [agy-proxy.mjs](scripts/agy-proxy.mjs) 将上游动态下发的 Antigravity 模型展开为可配置的上下文封顶变体，并在接近上限时于下一轮对话前自动执行纯 `/compact`。
+面向 T3 Code 的 `providers.antigravity.binaryPath` 独立 ACP stdio 代理，通过 [agy-proxy.mjs](scripts/agy-proxy.mjs) 将正式独立安装的 Antigravity 作为唯一上游，动态下发的模型展开为可配置的上下文封顶变体，并在接近上限时于下一轮对话前自动执行纯 `/compact`。
 
 仅作用于 Antigravity provider 的外置启动入口与运行目录，不修改 T3 Code 的 `app.asar`，不接管其他 provider，也不替代 `yjx-agent-doctor` 处理通用 Agent 故障。T3 Code Nightly（`0.1.11-nightly.20261120.4969+`）已原生覆盖 runtime 安装校验、基础 `/compact`、通用 `idleCompaction` 与 Usage Limits；本代理聚焦多档上下文封顶变体、近限自动 `/compact`、`skipPermissions` 与文件存储环境变量桥接。对宿主机真实 `~/.t3/userdata/settings.json` 执行 `--setup` 或 `--restore` 前，确认已获得当前会话对真实配置写入的授权。
 
@@ -19,6 +19,8 @@ description: 管理 T3 Code 的 Antigravity ACP 上下文封顶代理（macOS �
 - `runtime/`：安装时从本 skill 的 `scripts/` 拷贝独立副本，使运行态不依赖源码仓库当前工作区状态。
 - `config.json`：外部可变配置（`defaultCapTokens`、`compactTriggerRatio`、`variantCaps`、`includeFullVariant`、`skipPermissions`），修改后由后续新拉起的 ACP 进程直接生效，无需修改源码。
 - `cache/`：按 SHA-256 键存放已观测模型原生窗口（`models/`）、不可变变体别名映射（`variants/`）与会话所选变体（`sessions/`）。
+
+代理默认只使用正式独立安装的 Antigravity。Windows 路径为 `%LOCALAPPDATA%\agy\bin\agy.exe`，macOS / Linux 路径为 `~/.local/bin/agy`。默认路径缺失时安装和启动直接报错，不会回退到 T3 的 `tools/antigravity-acp` 托管版本。特殊安装位置可通过 `AGY_PROXY_UPSTREAM_BIN` 显式指定。
 
 ## 2. 按任务分支执行
 
@@ -35,7 +37,7 @@ description: 管理 T3 Code 的 Antigravity ACP 上下文封顶代理（macOS �
    `node scripts/agy-proxy.mjs --setup`
 3. 提示用户：新配置对新建或可重连的 ACP 会话生效；对于已用官方内置 binary 建立且不支持原生恢复（`supportsNativeResume: false`）的旧线程，热切 `binaryPath` 后继续发言可能在调用代理前直接报错，代理无法原地接管。
 
-完成条件：`--setup` 返回 `ok: true`，`settings.json` 中 `providers.antigravity.binaryPath` 指向 `<installDir>/bin/antigravity`（Windows 为 `antigravity.cmd`），且首次切换已生成备份记录。
+完成条件：`--setup` 返回 `ok: true`，`settings.json` 中 Antigravity provider 的 `binaryPath` 指向 `<installDir>/bin/antigravity`（Windows 为 `antigravity.cmd`），且首次切换已生成备份记录。
 
 ### 调整窗口档位或压缩阈值（`config.json`）
 
@@ -59,7 +61,7 @@ description: 管理 T3 Code 的 Antigravity ACP 上下文封顶代理（macOS �
 执行：
 `node scripts/agy-proxy.mjs --status`
 
-核对输出中的 `installed`、`settingsPointingToProxy`、`nodeCheck.ok` 与 `upstream.binaryPath`；若升级 T3 Code 后发现异常或需排查原生行为差异，可对照 `--status` 结果与 `cache/` 状态定位。
+核对输出中的 `installed`、`settingsPointingToProxy`、`nodeCheck.ok` 与 `upstream.binaryPath`。`upstream.source` 应为 `official-standalone`，Windows 的 `upstream.binaryPath` 应指向 `%LOCALAPPDATA%\agy\bin\agy.exe`。若升级 T3 Code 后发现异常或需排查原生行为差异，可对照 `--status` 结果与 `cache/` 状态定位。
 
 完成条件：能够明确给出代理是否生效、绑定的 Node 与上游二进制路径及配置状态。
 

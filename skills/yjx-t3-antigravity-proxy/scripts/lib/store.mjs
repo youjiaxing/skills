@@ -48,6 +48,25 @@ export function upstreamFileName(platform = process.platform) {
   return platform === 'win32' ? 'agy.exe' : 'antigravity';
 }
 
+function findEnvValueCaseInsensitive(env, targetKey) {
+  if (!env || typeof env !== 'object') return null;
+  const entry = Object.entries(env).findLast(([key, value]) => (
+    key.toUpperCase() === targetKey.toUpperCase()
+      && typeof value === 'string'
+      && value.trim()
+  ));
+  return entry ? entry[1].trim() : null;
+}
+
+export function officialStandaloneBinaryPath({ platform = process.platform, env = process.env, homeDir = os.homedir() } = {}) {
+  if (platform === 'win32') {
+    const localAppData = findEnvValueCaseInsensitive(env, 'LOCALAPPDATA')
+      || path.join(homeDir, 'AppData', 'Local');
+    return path.join(localAppData, 'agy', 'bin', 'agy.exe');
+  }
+  return path.join(homeDir, '.local', 'bin', 'agy');
+}
+
 export async function writeFileAtomic(filePath, content, mode = 0o600) {
   await mkdir(path.dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
@@ -374,22 +393,18 @@ export async function resolveUpstreamBinary(opts = {}) {
     resolvedPath = path.resolve(override);
     source = 'env:AGY_PROXY_UPSTREAM_BIN';
   } else {
-    const runtimeDir = path.join(t3Home, 'tools', 'antigravity-acp', `${platform}-${arch}`);
-    const activeJsonPath = path.join(runtimeDir, 'active.json');
-    const active = await readJsonSafe(activeJsonPath);
-    if (!active.ok || typeof active.value?.releaseId !== 'string' || !active.value.releaseId.trim()) {
-      throw new Error(`Missing or invalid active.json at ${activeJsonPath}`);
-    }
-    releaseId = active.value.releaseId.trim();
-    resolvedPath = path.join(runtimeDir, 'versions', releaseId, upstreamFileName(platform));
-    source = activeJsonPath;
+    resolvedPath = officialStandaloneBinaryPath({ platform, env });
+    source = 'official-standalone';
   }
 
   let info;
   try {
     info = await stat(resolvedPath);
   } catch {
-    throw new Error(`Upstream antigravity binary not found: ${resolvedPath}`);
+    throw new Error(
+      `Official standalone Antigravity binary not found: ${resolvedPath}. `
+      + 'Install the official standalone Antigravity there or set AGY_PROXY_UPSTREAM_BIN explicitly.',
+    );
   }
   if (!info.isFile()) {
     throw new Error(`Upstream antigravity path is not a regular file: ${resolvedPath}`);
