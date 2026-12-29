@@ -92,7 +92,10 @@ npx skills add youjiaxing/skills --skill yjx-grill
 
 ### 5. 本机钉钉只读解析
 
-### 6. 会话复盘与多会话能力挖掘
+### 6. 选择下一步与复盘
+
+- **[`yjx-next`](skills/yjx-next/SKILL.md)**：将输入法常用语“下一步”展开为 `$yjx-next`，也可附加关注点。手动核对整体目标、瓶颈和其他路径，给出首选行动。不会因调用而扩大执行权限。
+- 按实际使用情况手动发起 `$yjx-retro-sessions 复盘 yjx-* 系列技能的收益、成本和副作用`，或用 `$yjx-retro-sessions 重点复盘 yjx-next` 缩小范围。可指定项目和时间窗，追加“只读”可跳过台账写入。技能名称命中仅供选样，结论以真实任务证据为准。
 
 - **[`yjx-retro`](skills/yjx-retro/SKILL.md)**：手动复盘单次任务的过程改进与知识收获，包括无错误时获得的认识，并检查相关子代理、side chat 与 fork 区段。知识先核已有真源，按需检查冲突、重验与后续使用入口；过程改进保留落地回查与跨会话台账。默认只提建议，获明确授权后实施。
 - **[`yjx-retro-sessions`](skills/yjx-retro-sessions/SKILL.md)**：按需手动调用，通过 0-token 本地预扫脚本 [`mine-sessions.mjs`](skills/yjx-retro-sessions/scripts/mine-sessions.mjs) 跨 T3 Code、Codex CLI 与 Claude Code CLI 历史会话聚合重复指令、高频报错与高摩擦会话（自动基于 T3 `nativeThreadRef` 去重 CLI 重复记录），并配 [`health-check.mjs`](skills/yjx-retro-sessions/scripts/health-check.mjs) 做规则/Skill 静态死链与体积体检；仅将压缩摘要与 Top K 高信号切片交给模型深挖，兼顾能力提升与额度控制。

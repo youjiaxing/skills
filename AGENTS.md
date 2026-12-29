@@ -35,6 +35,18 @@ full-repo hygiene scan) rather than the full `npm test` suite; when script
 changes require tests, run `node --test <target-test-file>` for the affected
 module first.
 
+## Reviewing yjx-* skills
+
+All current and future `yjx-*` skills, including the review tools themselves,
+are eligible for user-initiated review under the
+[shared effectiveness criteria](skills/yjx-retro/references/effectiveness.md).
+When adding or substantially changing one, identify the expected benefit,
+plausible harm and evidence from real work that would distinguish them.
+Keep general criteria shared. Add or update `references/retro.md` only for
+skill-specific evidence or counterexamples. Keep it out of routine execution.
+Review may recommend narrowing, merging, disabling or removing a skill.
+Applying such changes requires separate authorization.
+
 ## Subagent Context Isolation in Skills
 
 When creating or maintaining any skill in this repository that launches or
