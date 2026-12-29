@@ -382,6 +382,7 @@ export async function resolveUpstreamBinary(opts = {}) {
     platform = process.platform,
     arch = process.arch,
     env = process.env,
+    homeDir = os.homedir(),
     forbiddenPaths = [],
   } = opts;
   const override = env.AGY_PROXY_UPSTREAM_BIN?.trim();
@@ -393,7 +394,7 @@ export async function resolveUpstreamBinary(opts = {}) {
     resolvedPath = path.resolve(override);
     source = 'env:AGY_PROXY_UPSTREAM_BIN';
   } else {
-    resolvedPath = officialStandaloneBinaryPath({ platform, env });
+    resolvedPath = officialStandaloneBinaryPath({ platform, env, homeDir });
     source = 'official-standalone';
   }
 

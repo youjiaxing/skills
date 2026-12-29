@@ -1556,6 +1556,7 @@ describe('official standalone upstream resolution', () => {
       platform: process.platform,
       arch: process.arch,
       env,
+      homeDir,
     });
 
     assert.equal(resolved.binaryPath, expectedPath);
@@ -1571,7 +1572,7 @@ describe('official standalone upstream resolution', () => {
     await mkdir(path.join(managedDir, 'versions', 'old-release'), { recursive: true });
     await writeFileAtomic(path.join(managedDir, 'active.json'), JSON.stringify({ releaseId: 'old-release' }), 0o644);
     await assert.rejects(
-      () => resolveUpstreamBinary({ t3Home, platform: process.platform, arch: process.arch, env }),
+      () => resolveUpstreamBinary({ t3Home, platform: process.platform, arch: process.arch, env, homeDir }),
       /Official standalone Antigravity binary not found/u,
     );
   });
