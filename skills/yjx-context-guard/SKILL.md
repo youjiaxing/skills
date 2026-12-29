@@ -1,6 +1,6 @@
 ---
 name: yjx-context-guard
-description: 保护尚未落盘的硬规定、授权与临时进展，防自动压缩丢边界，并提供零重抄快照读回；项目 AGENTS.md 声明停用时以项目规则为准。
+description: 保护尚未落盘的硬规定、授权与临时进展，防自动压缩丢边界，并提供零重抄快照读回；项目 AGENTS.md 停用仅关闭后台自动保护，不影响用户显式调用 yjx-save-context 手动导出快照。
 ---
 
 # 上下文保护
