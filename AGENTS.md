@@ -49,11 +49,14 @@ Applying such changes requires separate authorization.
 
 ## Subagent Context Isolation in Skills
 
-When creating or maintaining any skill in this repository that launches or
-delegates to a subagent, explicitly include the instruction:
+For ordinary delegation, include this instruction at the dispatch site:
 `Start every subagent with a fresh context window (do not fork the current conversation).`
-at the subagent dispatch site so subagents never inherit the primary session
-context by default.
+Keep independent reviews, blind tests and other bias-sensitive tasks isolated.
+
+For read-only recovery of the current task’s history, allow the investigator
+to inherit the conversation when authorized and supported. Keep this exception
+separate from independent review. Refer to `yjx-context-guard` for retrieval
+and provider selection rather than duplicating its routing rules.
 
 ## Cross-Skill Invocation
 
