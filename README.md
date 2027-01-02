@@ -139,7 +139,7 @@ npx skills add youjiaxing/skills --skill yjx-grill
 
 ## 通用图片读取
 
-- **[`yjx-media-reading`](skills/yjx-media-reading/SKILL.md)**：持续截图、批量图片、长图分片、动图、音频和视频默认隔离识读，只回传文字、来源与实际覆盖范围。保留简单读图直达路径，支持 WebP 图片压缩、FFmpeg 全片代理和按源时间切片。
+- **[`yjx-media-reading`](skills/yjx-media-reading/SKILL.md)**：单张高清大图先准备原分辨率副本，批量图片、连续截图、长图分片、动图、音视频默认隔离识读。支持 WebP 压缩、拼图、FFmpeg 全片代理和按源时间切片。
 
 ## 本仓库维护入口
 

@@ -69,7 +69,9 @@ dependency rather than guessing its path or copying its workflow.
 
 ## Model Media Inputs
 
-Allow simple, one-off image checks directly through the host. Judge the whole
+Allow only lightweight, one-off image checks directly through the host. Use
+`yjx-media-reading` before opening a large or high-resolution image or when
+size or count is unknown. Judge the whole
 task before opening files. For sustained screenshots, batches, long-image
 tiles, animation, audio or video, default to isolated observation through
 the installed `yjx-media-reading` skill. Declare that dependency at the read
